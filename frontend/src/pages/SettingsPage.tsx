@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Database, Download, KeyRound, ShieldCheck, Trash2, Upload } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, apiUrl } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { formatDateTime, paiseToInputInr, rupeesInputToPaise } from '../lib/format';
@@ -363,13 +363,13 @@ export function SettingsPage() {
             <div className="text-xs font-medium text-white">Download Backups</div>
             <div className="flex flex-wrap gap-2">
               <a
-                href="/api/system/backup/json"
+                href={apiUrl('/api/system/backup/json')}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2D2D2D] hover:bg-[#383838] text-xs font-medium text-white border border-[#383838]"
               >
                 <Download className="w-3.5 h-3.5 text-[#F4A261]" /> Full JSON Export
               </a>
               <a
-                href="/api/system/backup/db"
+                href={apiUrl('/api/system/backup/db')}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2D2D2D] hover:bg-[#383838] text-xs font-medium text-white border border-[#383838]"
               >
                 <Download className="w-3.5 h-3.5 text-[#22C55E]" /> SQLite DB Snapshot

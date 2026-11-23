@@ -14,11 +14,22 @@ async function bootstrap() {
     console.log(`[Prisha Production] Server listening on http://${env.host}:${env.port} (TZ=${env.tz})`);
   });
 
-  const shutdown = () => {
-    server.close(() => { void closeMongoServices().finally(() => process.exit(0)); });
+  let shuttingDown = false;
+  const shutdown = (signal: NodeJS.Signals) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[Prisha Production] Received ${signal}; draining API requests.`);
+    server.close(() => {
+      void closeMongoServices().then(() => {
+        process.exitCode = 0;
+      }).catch(() => {
+        process.stderr.write('[Prisha Production] MongoDB shutdown failed.\n');
+        process.exitCode = 1;
+      });
+    });
   };
-  process.on('SIGTERM', shutdown);
-  process.on('SIGINT', shutdown);
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
 bootstrap().catch(err => {

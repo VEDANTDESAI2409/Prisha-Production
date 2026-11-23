@@ -32,7 +32,7 @@ export async function exportMongoBackup(store: MongoDomainStore = defaultMongoDo
   return { ...core, integritySha256: digest(core) };
 }
 
-const backupSchema = z.object({ backupVersion: z.number().int(), createdAt: z.string().datetime(), timezone: z.literal('Asia/Kolkata'), collections: z.array(z.string()), excludedSecurityCollections: z.array(z.string()), tables: z.record(z.array(z.record(z.unknown()))), integritySha256: z.string().regex(/^[a-f0-9]{64}$/) });
+const backupSchema = z.object({ backupVersion: z.number().int(), createdAt: z.string().datetime(), timezone: z.literal('Asia/Kolkata'), collections: z.array(z.string()), excludedSecurityCollections: z.array(z.string()), tables: z.record(z.string(), z.array(z.record(z.string(), z.unknown()))), integritySha256: z.string().regex(/^[a-f0-9]{64}$/) });
 
 export function validateMongoBackup(input: unknown) {
   const parsed = backupSchema.safeParse(input);

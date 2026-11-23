@@ -9,6 +9,13 @@ export class ApiError extends Error {
 }
 
 let unauthorizedHandler: (() => void) | null = null;
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+export function apiUrl(path: string): string {
+  if (!API_BASE_URL) return path;
+  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
 export function setUnauthorizedHandler(fn: () => void) {
   unauthorizedHandler = fn;
 }
@@ -17,7 +24,7 @@ export async function apiRequest<T = any>(
   path: string,
   options: RequestInit & { params?: Record<string, string | number | boolean | undefined | null> } = {}
 ): Promise<T> {
-  let url = path;
+  let url = apiUrl(path);
   if (options.params) {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(options.params)) {

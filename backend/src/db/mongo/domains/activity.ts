@@ -15,5 +15,5 @@ export async function listMongoActivity(options: { entityType?: string; entityId
     collection.countDocuments(filter),
     collection.find(filter).sort({ created_at: -1 }).skip((page - 1) * limit).limit(limit).toArray(),
   ]);
-  return { activityLogs: rows.map(row => ({ ...toApiDocument(row), metadata: row.metadata_json ? z.record(z.unknown()).parse(JSON.parse(row.metadata_json)) : null })), pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) } };
+  return { activityLogs: rows.map(row => ({ ...toApiDocument(row), metadata: row.metadata_json ? z.record(z.string(), z.unknown()).parse(JSON.parse(row.metadata_json)) : null })), pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) } };
 }

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Receipt, Plus, Edit2, Paperclip, History, Trash2 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, apiUrl } from '../lib/api';
 import { useToast } from '../context/ToastContext';
 import { formatDate, formatDateTime, formatPaise, paiseToInputInr, rupeesInputToPaise, todayIST } from '../lib/format';
 import {
@@ -286,7 +286,7 @@ export function ExpensesPage() {
                       <div className="inline-flex items-center justify-end gap-1">
                         {ex.receipt_path && (
                           <a
-                            href={`/api/system/files/${encodeURIComponent(ex.receipt_path)}`}
+                            href={apiUrl(`/api/system/files/${encodeURIComponent(ex.receipt_path)}`)}
                             target="_blank"
                             rel="noreferrer"
                             title="View / Download Receipt"
@@ -363,7 +363,7 @@ export function ExpensesPage() {
               <Paperclip className="w-3.5 h-3.5 text-[#F4A261]" />
               <span>Attached Receipt:</span>
               <a
-                href={`/api/system/files/${encodeURIComponent(editingReceiptPath)}`}
+                href={apiUrl(`/api/system/files/${encodeURIComponent(editingReceiptPath)}`)}
                 target="_blank"
                 rel="noreferrer"
                 className="text-[#F4A261] hover:underline font-medium"

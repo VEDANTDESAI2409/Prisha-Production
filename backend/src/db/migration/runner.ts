@@ -33,7 +33,7 @@ interface MigrationCheckpoint {
   lastKeyByCollection: Record<string, string>;
   completedCollections: string[];
 }
-const migrationCheckpointSchema = z.object({ formatVersion: z.literal(1), snapshotSha256: z.string(), lastKeyByCollection: z.record(z.string()), completedCollections: z.array(z.string()) }).strict();
+const migrationCheckpointSchema = z.object({ formatVersion: z.literal(1), snapshotSha256: z.string(), lastKeyByCollection: z.record(z.string(), z.string()), completedCollections: z.array(z.string()) }).strict();
 
 export interface MigrationRunnerOptions {
   dryRun?: boolean;

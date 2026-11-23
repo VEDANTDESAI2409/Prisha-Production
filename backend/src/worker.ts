@@ -58,19 +58,21 @@ export async function startMongoWorker(options: { pollIntervalMs?: number; batch
 }
 
 if (require.main === module) {
-  let worker: MongoWorkerHandle | undefined;
   let shuttingDown = false;
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
-    void worker?.stop().then(() => process.exit(0)).catch(() => {
+    void workerStartup.then(worker => worker.stop()).then(() => {
+      process.exitCode = 0;
+    }).catch(() => {
       process.stderr.write('Mongo worker shutdown failed. Check protected server logs.\n');
-      process.exit(1);
+      process.exitCode = 1;
     });
   };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
-  startMongoWorker().then(handle => { worker = handle; }).catch(() => {
+  const workerStartup = startMongoWorker();
+  workerStartup.catch(() => {
     process.stderr.write('Mongo worker startup failed. Check configuration and protected server logs.\n');
     process.exitCode = 1;
   });

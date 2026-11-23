@@ -379,7 +379,7 @@ function normalizeOrderSource(raw: string): (typeof ORDER_SOURCES)[number] {
 
 router.post('/import/validate', async (req, res, next) => {
   try {
-    const rawRows = z.array(z.record(z.unknown())).parse(req.body.rows || []);
+    const rawRows = z.array(z.record(z.string(), z.unknown())).parse(req.body.rows || []);
     const results = [];
 
     for (const r of rawRows) {
@@ -434,7 +434,7 @@ router.post('/import/validate', async (req, res, next) => {
 
 router.post('/import/commit', async (req, res, next) => {
   try {
-    const rows = z.array(z.record(z.unknown())).parse(req.body.rows || []);
+    const rows = z.array(z.record(z.string(), z.unknown())).parse(req.body.rows || []);
     const skipDuplicates = req.body.skipDuplicates !== false;
 
     const imported: Array<{ rowNumber: unknown; orderId: string | undefined; orderCode: string | undefined }> = [];

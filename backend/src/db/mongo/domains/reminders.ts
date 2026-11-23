@@ -62,7 +62,7 @@ interface ReminderDraft { key: string; type: string; title: string; message: str
 export async function generateMongoOperationalReminders(store: MongoDomainStore = defaultMongoDomainStore) {
   const settings = await store.database().collection<Document & { _id: string; notification_prefs_json: string }>('business_settings').findOne({ _id: '1' });
   let prefs: Record<string, boolean> = {};
-  try { if (settings) { const parsed = z.record(z.boolean()).safeParse(JSON.parse(settings.notification_prefs_json)); if (parsed.success) prefs = parsed.data; } } catch { prefs = {}; }
+  try { if (settings) { const parsed = z.record(z.string(), z.boolean()).safeParse(JSON.parse(settings.notification_prefs_json)); if (parsed.success) prefs = parsed.data; } } catch { prefs = {}; }
   const today = todayIST(); const twoDaysOut = addDaysIST(today, 2); const drafts: ReminderDraft[] = [];
   const orders = store.database().collection<OrderDocument>('orders');
   const active = await orders.aggregate<Pick<OrderDocument, '_id' | 'order_code' | 'title' | 'order_type' | 'due_date' | 'event_date' | 'status' | 'customer_name_snapshot'>>([

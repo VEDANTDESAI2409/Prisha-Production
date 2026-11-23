@@ -12,7 +12,7 @@ import { validateMongoDeployment } from '../mongo/deploymentValidation';
 
 const manifestSchema = z.object({
   formatVersion: z.literal(1), createdAt: z.string().datetime(), sourceFileName: z.string(), snapshotFileName: z.string(),
-  snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/), sqliteIntegrity: z.literal('ok'), sourceCounts: z.record(z.number()),
+  snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/), sqliteIntegrity: z.literal('ok'), sourceCounts: z.record(z.string(), z.number()),
   invalidatedSessionCount: z.number().int().nonnegative(), unsupportedPendingNotificationCount: z.number().int().nonnegative(), unsupportedPendingNotificationIds: z.array(z.string()),
   unsupportedLegacyRecords: z.array(z.object({ table: z.string(), column: z.string(), count: z.number().int().positive(), sampleIds: z.array(z.string()), reason: z.string() }).strict()), newMongoCollections: z.array(z.string()),
 }).strict();

@@ -18,7 +18,7 @@ import {
   ReceiptIndianRupee,
   TrendingUp,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, apiUrl } from '../lib/api';
 import { useToast } from '../context/ToastContext';
 import {
   formatDateShort,
@@ -1023,7 +1023,7 @@ export function OrderDetailPage() {
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <a
-                      href={`/api/system/files/${att.storage_path}`}
+                      href={apiUrl(`/api/system/files/${encodeURIComponent(att.storage_path)}`)}
                       target="_blank"
                       rel="noreferrer"
                       className="p-1.5 rounded hover:bg-[#2D2D2D] text-[#F4A261]"
