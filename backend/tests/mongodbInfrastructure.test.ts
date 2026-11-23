@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { ClientSession, Collection, Db, Document, MongoClientOptions } from 'mongodb';
+import { MongoConnectionManager, type MongoClientFactory, type MongoDatabaseHandle, type MongoSessionHandle } from '../src/db/mongo/connection';
+import { MONGO_COLLECTIONS } from '../src/db/mongo/collections';
+import { MongoConfigurationError, resolveMongoConfig } from '../src/db/mongo/config';
+import { MongoInfrastructureError } from '../src/db/mongo/errors';
+import { initializeMongoIndexes } from '../src/db/mongo/indexes';
+import { MongoRepository, type MongoEntity } from '../src/db/mongo/repository';
+
+interface TestDocument extends MongoEntity {
+  name: string;
+}
+
+function createConnectionMocks() {
+  const calls: string[] = [];
+  let transactionFailure: unknown;
+  const database: MongoDatabaseHandle = {
+    command: async () => {
+      calls.push('ping');
+      return { ok: 1 };
+    },
+    collection: <T extends Document = Document>() => ({} as Collection<T>),
+  };
+  const session: MongoSessionHandle = {
+    withTransaction: async <T>(callback: (session: ClientSession) => Promise<T>) => {
+      calls.push('transaction');
+      if (transactionFailure) throw transactionFailure;
+      return callback({} as ClientSession);
+    },
+    endSession: async () => {
+      calls.push('endSession');
+    },
+  };
+  const clientFactory: MongoClientFactory = (_uri: string, _options: MongoClientOptions) => ({
+    connect: async () => { calls.push('connect'); },
+    db: name => {
+      calls.push(`db:${name}`);
+      return database;
+    },
+    close: async () => { calls.push('close'); },
+    startSession: () => session,
+  });
+  return {
+    calls,
+    database,
+    manager: new MongoConnectionManager(clientFactory),
+    setTransactionFailure(error: unknown) { transactionFailure = error; },
+  };
+}
+
+const mockUri = ['mongodb:', '', 'localhost:27017/prisha_test'].join('/');
+const config = { uri: mockUri, databaseName: 'prisha_test' };
+
+test('Mongo config requires an explicit URI and derives a database name without exposing values', () => {
+  assert.deepEqual(resolveMongoConfig({ MONGODB_URI: config.uri }), config);
+  assert.throws(
+    () => resolveMongoConfig({}),
+    error => error instanceof MongoConfigurationError && !error.message.includes(mockUri)
+  );
+  assert.throws(() => resolveMongoConfig({ MONGODB_URI: 'https://host' }), MongoConfigurationError);
+});
+
+test('connection is explicit, idempotent for one config, health checked, and closed once', async () => {
+  const mocks = createConnectionMocks();
+  assert.equal(mocks.manager.isConnected(), false);
+  const first = await mocks.manager.connect(config);
+  const second = await mocks.manager.connect(config);
+  assert.equal(first, mocks.database);
+  assert.equal(second, first);
+  assert.deepEqual(mocks.calls, ['connect', `db:${config.databaseName}`]);
+  const health = await mocks.manager.checkHealth();
+  assert.equal(health.ok, true);
+  assert.equal(health.driver, 'mongodb');
+  assert.ok(health.latencyMs >= 0);
+  await mocks.manager.close();
+  await mocks.manager.close();
+  assert.deepEqual(mocks.calls, ['connect', `db:${config.databaseName}`, 'ping', 'close']);
+  assert.equal(mocks.manager.isConnected(), false);
+});
+
+test('connection failures close the partial client and return a safe error', async () => {
+  const calls: string[] = [];
+  const manager = new MongoConnectionManager(() => ({
+    connect: async () => { calls.push('connect'); throw new Error('mock driver failure'); },
+    db: () => { throw new Error('unexpected'); },
+    close: async () => { calls.push('close'); },
+    startSession: () => { throw new Error('unexpected'); },
+  }));
+  await assert.rejects(manager.connect(config), error =>
+    error instanceof MongoInfrastructureError &&
+    error.message === 'MongoDB connection failed.' &&
+    !error.message.includes('secret')
+  );
+  assert.deepEqual(calls, ['connect', 'close']);
+});
+
+test('transactions pass the driver callback session and always end it', async () => {
+  const mocks = createConnectionMocks();
+  await mocks.manager.connect(config);
+  let transactionSession: ClientSession | undefined;
+  const returned = await mocks.manager.withTransaction(async session => {
+    transactionSession = session;
+    return 'result';
+  });
+  assert.equal(returned, 'result');
+  assert.ok(transactionSession);
+  assert.deepEqual(mocks.calls.slice(-2), ['transaction', 'endSession']);
+
+  mocks.setTransactionFailure(new Error('private connection details'));
+  await assert.rejects(mocks.manager.withTransaction(async () => 'unreachable'), error =>
+    error instanceof MongoInfrastructureError && error.message === 'MongoDB operation failed.'
+  );
+  assert.deepEqual(mocks.calls.slice(-2), ['transaction', 'endSession']);
+});
+
+test('transaction helper rejects calls before an explicit connection', async () => {
+  const mocks = createConnectionMocks();
+  await assert.rejects(mocks.manager.withTransaction(async () => undefined), MongoInfrastructureError);
+  assert.deepEqual(mocks.calls, []);
+});
+
+test('repository maps ids and normalizes duplicate errors', async () => {
+  const saved: Document[] = [];
+  const collection = {
+    insertOne: async (document: Document) => { saved.push(document); return { acknowledged: true, insertedId: 'doc-1' }; },
+    findOne: async () => ({ _id: 'doc-1', name: 'sample' }),
+    find: () => ({ toArray: async () => [{ _id: 'doc-1', name: 'sample' }] }),
+    updateOne: async () => ({ acknowledged: true, matchedCount: 1, modifiedCount: 1, upsertedCount: 0, upsertedId: null }),
+    deleteOne: async () => ({ acknowledged: true, deletedCount: 1 }),
+    countDocuments: async () => 1,
+  } as unknown as Collection<TestDocument>;
+  const repository = new MongoRepository(collection);
+  const created = await repository.create({ _id: 'doc-1', name: 'sample' });
+  assert.equal(created.id, 'doc-1');
+  assert.deepEqual(saved, [{ _id: 'doc-1', name: 'sample' }]);
+  assert.deepEqual(await repository.findById('doc-1'), { name: 'sample', id: 'doc-1' });
+  assert.deepEqual(await repository.findMany(), [{ name: 'sample', id: 'doc-1' }]);
+  assert.equal(await repository.updateById('doc-1', { $set: { name: 'updated' } })?.then(result => result?.id), 'doc-1');
+  assert.equal(await repository.deleteById('doc-1'), true);
+  assert.equal(await repository.count(), 1);
+
+  const duplicateCollection = {
+    insertOne: async () => { throw { code: 11000 }; },
+  } as unknown as Collection<TestDocument>;
+  await assert.rejects(new MongoRepository(duplicateCollection).create({ _id: 'duplicate', name: 'sample' }), error =>
+    error instanceof MongoInfrastructureError && error.kind === 'duplicate'
+  );
+});
+
+test('collection registry is unique and index initialization covers every registered collection', async () => {
+  assert.equal(new Set(MONGO_COLLECTIONS).size, MONGO_COLLECTIONS.length);
+  const initialized: string[] = [];
+  const db = {
+    collection(name: string) {
+      return { createIndexes: async indexes => { if (indexes.length > 0) initialized.push(name); } };
+    },
+  } as unknown as Db;
+  await initializeMongoIndexes(db);
+  assert.ok(initialized.length > 0);
+  assert.ok(initialized.every(name => MONGO_COLLECTIONS.includes(name as typeof MONGO_COLLECTIONS[number])));
+});

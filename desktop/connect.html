@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Prisha Production — Connect Server</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #171717;
+      color: #ffffff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      background: #242424;
+      border: 1px solid #383838;
+      border-radius: 14px;
+      padding: 24px;
+    }
+    .logo {
+      width: 42px;
+      height: 42px;
+      border-radius: 10px;
+      background: #F4A261;
+      color: #111111;
+      font-weight: 800;
+      font-size: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 12px;
+    }
+    h1 { margin: 0; font-size: 18px; }
+    p { margin: 6px 0 18px; color: #A3A3A3; font-size: 13px; line-height: 1.5; }
+    label { display: block; font-size: 12px; color: #A3A3A3; margin-bottom: 6px; }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 10px 12px;
+      background: #171717;
+      border: 1px solid #383838;
+      border-radius: 8px;
+      color: #ffffff;
+      font-size: 14px;
+      margin-bottom: 14px;
+    }
+    button {
+      width: 100%;
+      padding: 10px 14px;
+      border: 0;
+      border-radius: 8px;
+      background: #F4A261;
+      color: #111111;
+      font-weight: 700;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    button:hover { background: #e8914d; }
+    button:disabled { opacity: 0.6; cursor: wait; }
+    .err { color: #EF4444; font-size: 12px; margin-top: 10px; }
+    .status { color: #22C55E; font-size: 12px; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo">P</div>
+    <h1>Connect to Prisha Production Server</h1>
+    <p>Enter your hosted Prisha Production web URL (or local server URL) so your Windows desktop app shares the same live database as your mobile &amp; browser.</p>
+    <form id="connectForm">
+      <label for="url">Server URL</label>
+      <input id="url" type="url" required placeholder="https://your-prisha-domain.com" value="http://127.0.0.1:5000" />
+      <button id="submitBtn" type="submit">Verify &amp; Open Workspace</button>
+      <div id="status" class="status"></div>
+      <div id="err" class="err"></div>
+    </form>
+  </div>
+  <script>
+    (async () => {
+      if (window.prishaDesktop) {
+        const cfg = await window.prishaDesktop.getConfig();
+        if (cfg && cfg.serverUrl) document.getElementById('url').value = cfg.serverUrl;
+      }
+      document.getElementById('connectForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const err = document.getElementById('err');
+        const status = document.getElementById('status');
+        const btn = document.getElementById('submitBtn');
+        err.textContent = '';
+        status.textContent = 'Checking server health...';
+        btn.disabled = true;
+        try {
+          await window.prishaDesktop.setServerUrl(document.getElementById('url').value);
+          status.textContent = 'Connected! Loading workspace...';
+        } catch (ex) {
+          status.textContent = '';
+          err.textContent = ex.message || 'Unable to connect to Prisha Production server';
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

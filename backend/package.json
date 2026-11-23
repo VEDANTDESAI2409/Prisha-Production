@@ -1,0 +1,51 @@
+{
+  "name": "prisha-production-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run test:mongodb",
+    "test:mongodb": "tsx --test tests/mongodbInfrastructure.test.ts tests/mongodbDomains.test.ts tests/mongodbBatch2.test.ts tests/mongodbMigration.test.ts tests/mongodbRoutes.test.ts",
+    "test:all": "npm run test:mongodb",
+    "worker:mongodb": "node dist/worker.js",
+    "migration:snapshot": "tsx src/db/migration/cli.ts snapshot",
+    "migration:dry-run": "tsx src/db/migration/cli.ts dry-run",
+    "migration:apply": "tsx src/db/migration/cli.ts apply",
+    "migration:reconcile": "tsx src/db/migration/cli.ts reconcile",
+    "migration:files": "tsx src/db/migration/cli.ts files",
+    "mongodb:validate": "tsx src/db/migration/cli.ts validate"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
+    "exceljs": "^4.4.0",
+    "express": "^4.21.1",
+    "express-rate-limit": "^7.4.1",
+    "helmet": "^8.0.0",
+    "mongodb": "^7.9.1",
+    "multer": "^1.4.5-lts.1",
+    "nodemailer": "^6.9.16",
+    "pdfkit": "^0.15.1",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@libsql/client": "^0.14.0",
+    "@types/bcryptjs": "^2.4.6",
+    "@types/cookie-parser": "^1.4.7",
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/multer": "^1.4.12",
+    "@types/node": "^20.17.6",
+    "@types/nodemailer": "^6.4.17",
+    "@types/pdfkit": "^0.13.6",
+    "@types/supertest": "^6.0.2",
+    "supertest": "^7.0.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3"
+  }
+}
