@@ -24,7 +24,10 @@ Generated under `desktop/dist-electron/` (Electron `45.7.0`, Electron Builder `2
 
 ## 3. Connecting to Your Hosted Production Server
 
-On first launch without prior configuration, the desktop app opens directly to **Connect to Prisha Production Server** (`connect.html`)—it does **not** require a local backend or `localhost` to be running.
+On first launch, the desktop app pre-configures your live hosted production URLs from `desktop/runtime-config.json`:
+- **Frontend / App URL:** `https://prisha-production-theta.vercel.app`
+- **Backend API URL:** `https://prisha-production-1.onrender.com`
+*(It does **not** require a local backend or `localhost` to be running.)*
 
 ### Case A — Using Vercel Same-Origin `/api/*` Proxy *(Recommended)*
 - **Frontend / App URL:** `https://<your-vercel-app>.vercel.app`

@@ -22,9 +22,9 @@ Live hosting deployment onto **Render** and **Vercel** requires interactive prov
 
 | Component | Target Provider | Status | URL / Notes |
 |---|---|---|---|
-| **Backend API** | Render Web Service (`plan: free`) | **Prepared (Pending Owner Dashboard Deploy)** | Exact config in `render.yaml` (`rootDir: backend`, `buildCommand: npm ci && npm run build`, `startCommand: npm start`, `healthCheckPath: /api/system/health`). |
-| **Frontend & PWA** | Vercel Static (`frontend/vercel.json`) | **Prepared (Pending Owner Dashboard Deploy)** | Exact config (`rootDir: frontend`, `outputDirectory: dist`, SPA rewrite, plus exact `/api/*` proxy snippet in `docs/PRODUCTION_SETUP_GUIDE.md`). |
-| **Database & GridFS** | MongoDB Atlas | **Existing Configured Cluster Preserved** | Previously verified read-only connectivity (`8.0.40-patch-1d3ae863dea`, replica set, `transactionsSupported: true`, `missingIndexes: 0`). Health & auth live-endpoint checks against hosted URLs remain pending Render/Vercel launch. |
+| **Backend API** | Render Web Service (`plan: free`) | **LIVE & HEALTHY** | `https://prisha-production-1.onrender.com` — verified `GET /api/system/health` (`200`, Atlas `ping: true`, `latencyMs: 233`, GridFS `prisha_files` `ok: true`) and `GET /api/auth/status` (`200`). *(Action needed: set `CORS_ORIGIN=https://prisha-production-theta.vercel.app` and `COOKIE_SAME_SITE=lax` in Render Environment).* |
+| **Frontend & PWA** | Vercel Static (`frontend/vercel.json`) | **LIVE (Proxy Fix Ready to Deploy)** | `https://prisha-production-theta.vercel.app` — currently returns `200` for SPA HTML, while `POST /api/auth/login` failed `405` before `frontend/vercel.json` had the `/api/(.*)` rewrite. Updated `frontend/vercel.json` to proxy `/api/(.*)` → `https://prisha-production-1.onrender.com/api/$1` and added `mobile-web-app-capable` meta tag in `frontend/index.html`. |
+| **Database & GridFS** | MongoDB Atlas | **LIVE & HEALTHY** | Existing business data & GridFS (`prisha_files`) reachable from Render (`233 ms` latency). |
 | **Background Worker** | Render Background Worker | **Deferred / Commented in `render.yaml`** | Requires paid Render Worker plan (`$7/mo`); omitted from active Blueprint so Free deployment does not incur charges. |
 
 ---
