@@ -23,9 +23,9 @@ Deploy via Blueprint (`render.yaml` already sets `plan: free` for `prisha-produc
 | Repository | `VEDANTDESAI2409/Prisha-Production` (`main` branch) |
 | Service Type | **Web Service** |
 | Plan | **Free** (`$0/month` — spins down after 15 min idle) |
-| Root Directory | `backend` |
+| Root Directory | `backend` *(also compatible if left blank at repo root)* |
 | Runtime | Node (`NODE_VERSION=20`) |
-| Build Command | `npm ci && npm run build` |
+| Build Command | `npm ci && npm run build` *(automatically installs locked backend/frontend deps including TypeScript devDeps even when `NODE_ENV=production` is set)* |
 | Start Command | `npm start` *(runs `node dist/index.js`, binds `0.0.0.0` & Render `PORT`)* |
 | Health Check Path | `/api/system/health` |
 

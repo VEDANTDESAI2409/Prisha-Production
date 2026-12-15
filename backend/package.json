@@ -5,7 +5,7 @@
   "type": "commonjs",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc",
+    "build": "node scripts/ensure-build-deps.js backend && tsc",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
     "test": "npm run test:mongodb",
