@@ -2,6 +2,7 @@ services:
   - type: web
     name: prisha-production-api
     runtime: node
+    plan: free
     rootDir: backend
     branch: main
     autoDeployTrigger: off
@@ -12,6 +13,8 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: "20"
       - key: TZ
         value: Asia/Kolkata
       - key: SESSION_TTL_HOURS
@@ -21,29 +24,44 @@ services:
       - key: COOKIE_SECRET
         generateValue: true
       - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB_NAME
         sync: false
       - key: CORS_ORIGIN
         sync: false
-
-  - type: worker
-    name: prisha-production-worker
-    runtime: node
-    rootDir: backend
-    branch: main
-    autoDeployTrigger: off
-    buildCommand: npm ci && npm run build
-    startCommand: npm run worker:mongodb
-    maxShutdownDelaySeconds: 120
-    envVars:
-      - key: NODE_ENV
-        value: production
-      - key: TZ
-        value: Asia/Kolkata
-      - key: SESSION_TTL_HOURS
-        value: "168"
-      - key: SESSION_SECRET
-        generateValue: true
-      - key: COOKIE_SECRET
-        generateValue: true
-      - key: MONGODB_URI
+      - key: COOKIE_SAME_SITE
         sync: false
+      - key: COOKIE_DOMAIN
+        sync: false
+
+# Optional Paid Render Background Worker ($7/mo starter minimum — excluded from active Blueprint
+# services so initial free-tier Blueprint deployment does not activate any paid subscription).
+# To enable continuous 24/7 reminder sweeps and FCM outbox dispatch later, deploy this service manually
+# or uncomment below after owner approval:
+#
+#  - type: worker
+#    name: prisha-production-worker
+#    runtime: node
+#    rootDir: backend
+#    branch: main
+#    autoDeployTrigger: off
+#    buildCommand: npm ci && npm run build
+#    startCommand: npm run worker:mongodb
+#    maxShutdownDelaySeconds: 120
+#    envVars:
+#      - key: NODE_ENV
+#        value: production
+#      - key: NODE_VERSION
+#        value: "20"
+#      - key: TZ
+#        value: Asia/Kolkata
+#      - key: SESSION_TTL_HOURS
+#        value: "168"
+#      - key: SESSION_SECRET
+#        generateValue: true
+#      - key: COOKIE_SECRET
+#        generateValue: true
+#      - key: MONGODB_URI
+#        sync: false
+#      - key: MONGODB_DB_NAME
+#        sync: false

@@ -5,6 +5,7 @@ const { pathToFileURL } = require('url');
 const {
   applyDesktopAuthHeaders,
   checkServerHealth,
+  hasExplicitDesktopTarget,
   isApprovedDownloadUrl,
   isApprovedNavigationUrl,
   parseDesktopConfigContent,
@@ -12,6 +13,19 @@ const {
   shouldClearDesktopTokenOnResponse,
 } = require('./config');
 const { createDesktopTokenStore } = require('./tokenStore');
+
+function loadBundledDefaults() {
+  try {
+    const raw = fs.readFileSync(path.join(__dirname, 'runtime-config.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    return {
+      appUrl: typeof parsed.appUrl === 'string' ? parsed.appUrl.trim() : '',
+      apiUrl: typeof parsed.apiUrl === 'string' ? parsed.apiUrl.trim() : '',
+    };
+  } catch {
+    return { appUrl: '', apiUrl: '' };
+  }
+}
 
 function getConfigPath() {
   return path.join(app.getPath('userData'), 'desktop-config.json');
@@ -27,13 +41,20 @@ const { loadDesktopToken, saveDesktopToken, clearDesktopToken } = createDesktopT
   safeStorage,
 });
 
-function loadConfig() {
+function readSavedConfigRaw() {
   try {
-    const raw = fs.readFileSync(getConfigPath(), 'utf8');
-    return parseDesktopConfigContent(raw, process.env);
+    return fs.readFileSync(getConfigPath(), 'utf8');
   } catch {
-    return parseDesktopConfigContent(null, process.env);
+    return null;
   }
+}
+
+function hasConfiguredServerTarget() {
+  return hasExplicitDesktopTarget(readSavedConfigRaw(), process.env, loadBundledDefaults());
+}
+
+function loadConfig() {
+  return parseDesktopConfigContent(readSavedConfigRaw(), process.env, loadBundledDefaults());
 }
 
 function saveConfig(cfg) {
@@ -189,6 +210,11 @@ function createWindow() {
     }
   });
 
+  if (!hasConfiguredServerTarget()) {
+    mainWindow.loadFile(path.join(__dirname, 'connect.html'));
+    return;
+  }
+
   mainWindow.loadURL(targetUrl).catch(() => {
     mainWindow.loadFile(path.join(__dirname, 'connect.html'));
   });
@@ -200,7 +226,10 @@ app.whenReady().then(() => {
   ipcMain.on('prisha:get-config-sync', (event) => {
     event.returnValue = loadConfig();
   });
-  ipcMain.handle('prisha:get-config', () => loadConfig());
+  ipcMain.handle('prisha:get-config', () => ({
+    ...loadConfig(),
+    configured: hasConfiguredServerTarget(),
+  }));
   ipcMain.handle('prisha:test-server', (_evt, payload) => {
     const appUrl = typeof payload === 'string' ? payload : payload?.appUrl || payload?.serverUrl;
     const apiUrl = typeof payload === 'string' ? payload : payload?.apiUrl || '';

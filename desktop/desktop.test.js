@@ -7,6 +7,7 @@ const test = require('node:test');
 const {
   applyDesktopAuthHeaders,
   checkServerHealth,
+  hasExplicitDesktopTarget,
   isApprovedApiRequestUrl,
   isApprovedDownloadUrl,
   isApprovedNavigationUrl,
@@ -99,6 +100,22 @@ test('desktop enforces runtime config fallback, origin-scoped Bearer auth, downl
   const fallbackCfg = parseDesktopConfigContent('{not-valid-json', {});
   assert.equal(fallbackCfg.appUrl, 'http://127.0.0.1:5000');
   assert.equal(fallbackCfg.apiUrl, 'http://127.0.0.1:5000');
+
+  assert.equal(hasExplicitDesktopTarget(null, {}, { appUrl: '', apiUrl: '' }), false);
+  assert.equal(
+    hasExplicitDesktopTarget(null, {}, { appUrl: 'https://hosted.example.com', apiUrl: '' }),
+    true
+  );
+  assert.equal(
+    hasExplicitDesktopTarget(JSON.stringify({ appUrl: 'https://saved.example.com' }), {}, {}),
+    true
+  );
+  const bundled = parseDesktopConfigContent(null, {}, {
+    appUrl: 'https://hosted.example.com',
+    apiUrl: 'https://api.example.com',
+  });
+  assert.equal(bundled.appUrl, 'https://hosted.example.com');
+  assert.equal(bundled.apiUrl, 'https://api.example.com');
 
   const splitTargets = resolveDesktopTargets(
     { appUrl: 'https://app.prisha.example', apiUrl: 'https://api.prisha.example' },

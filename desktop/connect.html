@@ -75,10 +75,10 @@
     <p>Enter your hosted Prisha Production App URL (or local server URL) so your Windows desktop app shares the same live database as your mobile &amp; browser.</p>
     <form id="connectForm">
       <label for="appUrl">Frontend / App URL</label>
-      <input id="appUrl" type="url" required placeholder="https://app.yourdomain.com" value="http://127.0.0.1:5000" />
+      <input id="appUrl" type="url" required placeholder="https://your-app.vercel.app" value="" />
       <label for="apiUrl">Backend API URL (optional if same host or proxied)</label>
-      <input id="apiUrl" type="url" placeholder="https://api.yourdomain.com (leave blank if same host)" value="" />
-      <div class="hint">For separate Vercel (frontend) and Render (API) hosts without an /api proxy, enter both URLs.</div>
+      <input id="apiUrl" type="url" placeholder="https://your-api.onrender.com (leave blank if /api proxied)" value="" />
+      <div class="hint">Enter your hosted HTTPS app URL (or http://127.0.0.1:5000 for local testing). For separate Vercel + Render hosts without an /api proxy, enter both URLs.</div>
       <button id="submitBtn" type="submit">Verify &amp; Open Workspace</button>
       <div id="status" class="status"></div>
       <div id="err" class="err"></div>
@@ -88,10 +88,10 @@
     (async () => {
       if (window.prishaDesktop) {
         const cfg = await window.prishaDesktop.getConfig();
-        if (cfg && (cfg.appUrl || cfg.serverUrl)) {
+        if (cfg && cfg.configured !== false && (cfg.appUrl || cfg.serverUrl)) {
           document.getElementById('appUrl').value = cfg.appUrl || cfg.serverUrl;
         }
-        if (cfg && cfg.apiUrl && cfg.apiUrl !== (cfg.appUrl || cfg.serverUrl)) {
+        if (cfg && cfg.configured !== false && cfg.apiUrl && cfg.apiUrl !== (cfg.appUrl || cfg.serverUrl)) {
           document.getElementById('apiUrl').value = cfg.apiUrl;
         }
       }

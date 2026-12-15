@@ -22,6 +22,7 @@
     "files": [
       "main.js",
       "config.js",
+      "runtime-config.json",
       "tokenStore.js",
       "preload.js",
       "connect.html",

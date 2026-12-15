@@ -122,13 +122,32 @@ function isApprovedNavigationUrl(url, targets, connectFileUrl) {
   }
 }
 
-function parseDesktopConfigContent(rawJson, env = process.env) {
+function parseDesktopConfigContent(rawJson, env = process.env, bundledDefaults = {}) {
   try {
     const parsed = rawJson ? JSON.parse(rawJson) : {};
-    return resolveDesktopTargets(parsed, env);
+    const merged = {
+      appUrl: parsed.appUrl || parsed.serverUrl || bundledDefaults.appUrl || '',
+      apiUrl: parsed.apiUrl || bundledDefaults.apiUrl || '',
+    };
+    return resolveDesktopTargets(merged, env);
   } catch {
-    return resolveDesktopTargets({}, env);
+    return resolveDesktopTargets(bundledDefaults, env);
   }
+}
+
+function hasExplicitDesktopTarget(rawJson, env = process.env, bundledDefaults = {}) {
+  const fromEnv = Boolean((env.PRISHA_APP_URL || '').trim() || (env.PRISHA_API_URL || '').trim());
+  const fromBundled = Boolean((bundledDefaults.appUrl || '').trim());
+  let fromSaved = false;
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson);
+      fromSaved = Boolean((parsed.appUrl || parsed.serverUrl || '').trim());
+    } catch {
+      fromSaved = false;
+    }
+  }
+  return fromEnv || fromBundled || fromSaved;
 }
 
 function applyDesktopAuthHeaders(url, existingHeaders, targets, getToken) {
@@ -163,6 +182,7 @@ module.exports = {
   normalizeServerUrl,
   resolveDesktopTargets,
   parseDesktopConfigContent,
+  hasExplicitDesktopTarget,
   checkServerHealth,
   isApprovedRequestUrl,
   isApprovedApiRequestUrl,
