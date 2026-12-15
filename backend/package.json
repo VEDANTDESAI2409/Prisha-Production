@@ -51,7 +51,7 @@
     "typescript": "^5.6.3"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20 <25"
   },
   "overrides": {
     "uuid": "11.1.1"

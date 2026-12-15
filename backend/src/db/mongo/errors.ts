@@ -123,6 +123,18 @@ export function classifyMongoConnectionError(error: unknown): MongoInfrastructur
   }
 
   if (
+    lowerText.includes('tlsv1 alert internal error') ||
+    lowerText.includes('alert internal error') ||
+    lowerText.includes('alert number 80')
+  ) {
+    return new MongoInfrastructureError(
+      'MongoDB TLS handshake was rejected by the server (on MongoDB Atlas, ensure your Render outbound IP addresses are added to Atlas Network Access).',
+      'operation',
+      'tls_error'
+    );
+  }
+
+  if (
     codes.some(c => String(c).startsWith('ERR_TLS_') || String(c).includes('CERT') || String(c).includes('SSL')) ||
     lowerText.includes('tlsv') ||
     lowerText.includes('tls handshake') ||

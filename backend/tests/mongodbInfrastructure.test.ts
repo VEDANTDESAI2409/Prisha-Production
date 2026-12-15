@@ -254,6 +254,11 @@ test('classifyMongoConnectionError exposes sanitized categories without leaking 
   const tlsErr = classifyMongoConnectionError(Object.assign(new Error(`ERR_TLS_CERT_ALTNAME_INVALID ${secretLeak}`), { code: 'ERR_TLS_CERT_ALTNAME_INVALID' }));
   assert.equal(tlsErr.category, 'tls_error');
 
+  const atlasIpAlertErr = classifyMongoConnectionError(new Error(`tlsv1 alert internal error ${secretLeak}`));
+  assert.equal(atlasIpAlertErr.category, 'tls_error');
+  assert.match(atlasIpAlertErr.message, /Atlas Network Access/i);
+  assert.ok(!atlasIpAlertErr.message.includes('SuperSecret123'));
+
   const unknownErr = classifyMongoConnectionError(new Error(`unclassified ${secretLeak}`));
   assert.equal(unknownErr.category, 'unknown');
   assert.equal(unknownErr.message, 'MongoDB connection failed.');
