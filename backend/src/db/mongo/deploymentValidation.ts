@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Db, Document, IndexDescription, MongoClient } from 'mongodb';
 import { MONGO_COLLECTIONS } from './collections';
+import { GRIDFS_INDEX_PLANS, initializeMongoGridFS } from './gridfs';
 import { INDEX_PLANS, initializeMongoIndexes } from './indexes';
 
 interface ProbeDocument extends Document { _id: string; probe: boolean }
@@ -114,7 +115,8 @@ export async function validateMongoDeployment(
     present = MONGO_COLLECTIONS.filter(name => names.has(name));
     for (const name of MONGO_COLLECTIONS) await db.collection(name).estimatedDocumentCount();
 
-    for (const plan of INDEX_PLANS) {
+    const allIndexPlans = [...INDEX_PLANS, ...GRIDFS_INDEX_PLANS];
+    for (const plan of allIndexPlans) {
       if (!names.has(plan.collection)) {
         for (const expected of plan.indexes) missingIndexes.push({ collection: plan.collection, name: expected.name ?? '<unnamed>' });
         continue;
@@ -122,7 +124,8 @@ export async function validateMongoDeployment(
       const existing = await db.collection(plan.collection).listIndexes().toArray();
       const byName = new Map(existing.map(index => [index.name, index]));
       for (const expected of plan.indexes) {
-        const current = byName.get(expected.name);
+        const currentByName = byName.get(expected.name);
+        const current = currentByName ?? existing.find(index => expectedIndexMatches(index, expected));
         if (!current) missingIndexes.push({ collection: plan.collection, name: expected.name ?? '<unnamed>' });
         else if (!expectedIndexMatches(current, expected)) indexConflicts.push({ collection: plan.collection, name: expected.name ?? '<unnamed>', reason: 'Index key or uniqueness options differ.' });
         if (expected.unique) {
@@ -159,6 +162,7 @@ export async function validateMongoDeployment(
         const existingNames = new Set(beforeInitialization.map(item => item.name));
         for (const name of MONGO_COLLECTIONS) if (!existingNames.has(name)) await db.createCollection(name);
         await initializeMongoIndexes(db);
+        await initializeMongoGridFS(db);
         indexInitialization = 'PASS';
       }
       catch { indexInitialization = 'FAIL'; issues.push('Explicit index initialization failed; no index was dropped or replaced.'); }
@@ -173,14 +177,16 @@ export async function validateMongoDeployment(
   if (missingCollections.length) issues.push(`${missingCollections.length} required MongoDB collections are missing.`);
   if (options.applyIndexes) {
     missingIndexes.length = 0;
-    for (const plan of INDEX_PLANS) {
+    for (const plan of [...INDEX_PLANS, ...GRIDFS_INDEX_PLANS]) {
       if (!remainingNames.has(plan.collection)) {
         for (const expected of plan.indexes) missingIndexes.push({ collection: plan.collection, name: expected.name ?? '<unnamed>' });
         continue;
       }
       const existing = await db.collection(plan.collection).listIndexes().toArray();
-      const names = new Set(existing.map(index => index.name));
-      for (const expected of plan.indexes) if (!names.has(expected.name)) missingIndexes.push({ collection: plan.collection, name: expected.name ?? '<unnamed>' });
+      for (const expected of plan.indexes) {
+        const matched = existing.some(index => index.name === expected.name || expectedIndexMatches(index, expected));
+        if (!matched) missingIndexes.push({ collection: plan.collection, name: expected.name ?? '<unnamed>' });
+      }
     }
   }
   const status = connectivity === 'PASS' && databaseAccess === 'PASS' && transactionsSupported && transactionProbe === 'PASS'

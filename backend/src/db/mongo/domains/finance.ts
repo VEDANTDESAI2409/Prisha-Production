@@ -5,22 +5,43 @@ import { defaultMongoDomainStore, MongoDomainError, newMongoId, nextMongoSequent
 import { getBusinessSettings } from './settings';
 
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const emptyToNull = (val: unknown) => (val === '' ? null : val);
 const expenseSchema = z.object({
   title: z.string().trim().min(2).max(160), category: z.string().trim().min(1).max(60),
   amountPaise: z.coerce.number().int().positive(), expenseDate: dateSchema,
   paymentMethod: z.string().trim().min(1).max(40), paidTo: z.string().trim().min(1).max(120),
-  description: z.string().trim().max(800).nullable().optional(), orderId: z.string().nullable().optional(),
-  notes: z.string().trim().max(500).nullable().optional(), receiptPath: z.string().max(255).refine(value => !value.includes('/') && !value.includes('\\') && !value.includes('..')).nullable().optional(),
+  description: z.preprocess(emptyToNull, z.string().trim().max(800).nullable().optional()),
+  orderId: z.preprocess(emptyToNull, z.string().nullable().optional()),
+  notes: z.preprocess(emptyToNull, z.string().trim().max(500).nullable().optional()),
+  receiptPath: z.string().max(255).refine(value => !value.includes('/') && !value.includes('\\') && !value.includes('..')).nullable().optional(),
+  receiptGridfsFileId: z.string().max(120).nullable().optional(),
+  removeReceipt: z.preprocess(value => (value === 'true' ? true : value === 'false' ? false : value), z.boolean()).optional(),
   editReason: z.string().trim().max(400).optional(),
 });
 export type ExpenseInput = z.infer<typeof expenseSchema>;
 
 function expenseData(body: ExpenseInput, previous?: ExpenseDocument) {
+  let receiptPath: string | null;
+  let receiptGridfsFileId: string | null;
+  if (body.receiptPath !== undefined) {
+    receiptPath = body.receiptPath ?? null;
+    receiptGridfsFileId = body.receiptGridfsFileId ?? null;
+  } else if (body.removeReceipt) {
+    receiptPath = null;
+    receiptGridfsFileId = null;
+  } else {
+    receiptPath = previous?.receipt_path ?? null;
+    receiptGridfsFileId = previous?.receipt_gridfs_file_id ?? null;
+  }
+
   return {
     title: body.title, category: body.category, amount_paise: body.amountPaise,
     expense_date: body.expenseDate, payment_method: body.paymentMethod, paid_to: body.paidTo,
-    description: body.description ?? null, order_id: body.orderId === undefined ? previous?.order_id ?? null : body.orderId,
-    notes: body.notes ?? null, receipt_path: body.receiptPath ?? previous?.receipt_path ?? null,
+    description: body.description === undefined ? previous?.description ?? null : body.description,
+    order_id: body.orderId === undefined ? previous?.order_id ?? null : body.orderId,
+    notes: body.notes === undefined ? previous?.notes ?? null : body.notes,
+    receipt_path: receiptPath,
+    receipt_gridfs_file_id: receiptGridfsFileId,
   };
 }
 
@@ -82,7 +103,7 @@ export async function updateMongoExpense(id: string, input: unknown, adminId: st
     const collection = store.database().collection<ExpenseDocument>('expenses');
     const existing = await collection.findOne({ _id: id, is_deleted: 0 }, { session });
     if (!existing) throw new MongoDomainError('Expense not found.', 404, 'not_found');
-    await validateOrder(store, body.orderId ?? existing.order_id, session);
+    await validateOrder(store, body.orderId === undefined ? existing.order_id : body.orderId, session);
     const updated: ExpenseDocument = { ...existing, ...expenseData(body, existing), updated_at: new Date().toISOString() };
     await collection.replaceOne({ _id: id, is_deleted: 0 }, updated, { session });
     await auditExpense(store, updated, existing, body.editReason || 'Updated expense record', adminId, session);

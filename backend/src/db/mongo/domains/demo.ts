@@ -7,7 +7,8 @@ import { createMaterial } from './materials';
 import { createEquipment, createEquipmentCategory } from './equipment';
 import { createWorkTask } from './tasks';
 import { defaultMongoDomainStore, runDomainTransaction, writeMongoActivity, type MongoDomainStore } from './common';
-import type { AdminDocument, CustomerDocument, EquipmentDocument, KarigarDocument, MaterialDocument, OrderDocument } from './models';
+import { deleteGridFSFile } from '../gridfs';
+import type { AdminDocument, CustomerDocument, EquipmentDocument, ExpenseDocument, KarigarDocument, MaterialDocument, OrderAttachmentDocument, OrderDocument } from './models';
 
 const demoCollections = ['customers', 'karigars', 'materials', 'equipment', 'orders'] as const;
 
@@ -59,6 +60,14 @@ export async function clearMongoDemoData(adminId: string, store: MongoDomainStor
     orders: orders.map(row => row._id), customers: customers.map(row => row._id), karigars: karigars.map(row => row._id),
     materials: materials.map(row => row._id), equipment: equipment.map(row => row._id),
   };
+  const demoAttachments = await db.collection<OrderAttachmentDocument>('order_attachments').find(
+    { order_id: { $in: ids.orders } },
+    { projection: { gridfs_file_id: 1, storage_path: 1 } }
+  ).toArray();
+  const demoExpenseFiles = await db.collection<ExpenseDocument>('expenses').find(
+    { $or: [{ is_demo: 1 }, { order_id: { $in: ids.orders } }] },
+    { projection: { receipt_gridfs_file_id: 1, receipt_path: 1 } }
+  ).toArray();
   await runDomainTransaction(store, async session => {
     const demoNotifications = await db.collection<Document & { _id: string }>('notifications').find(
       { entity_id: { $in: [...ids.orders, ...ids.karigars, ...ids.materials, ...ids.equipment] } },
@@ -94,6 +103,14 @@ export async function clearMongoDemoData(adminId: string, store: MongoDomainStor
     }
     return true;
   });
+  for (const att of demoAttachments) {
+    await deleteGridFSFile(db, { fileId: att.gridfs_file_id, filename: att.storage_path }).catch(() => {});
+  }
+  for (const exp of demoExpenseFiles) {
+    if (exp.receipt_gridfs_file_id || exp.receipt_path) {
+      await deleteGridFSFile(db, { fileId: exp.receipt_gridfs_file_id, filename: exp.receipt_path }).catch(() => {});
+    }
+  }
   await writeMongoActivity(store, { adminId, action: 'DEMO_DATA_CLEARED', entityType: 'SYSTEM', summary: 'Removed sample MongoDB business data.' });
   return { cleared: true, message: 'Demo data removed.' };
 }

@@ -1,65 +1,54 @@
-const { app, BrowserWindow, ipcMain, Menu, shell, net } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, shell, net, session, safeStorage } = require('electron');
 const fs = require('fs');
 const path = require('path');
-
-const DEFAULT_URL = normalizeServerUrl(process.env.PRISHA_APP_URL || 'http://127.0.0.1:5000');
+const { pathToFileURL } = require('url');
+const {
+  applyDesktopAuthHeaders,
+  checkServerHealth,
+  isApprovedDownloadUrl,
+  isApprovedNavigationUrl,
+  parseDesktopConfigContent,
+  resolveDesktopTargets,
+  shouldClearDesktopTokenOnResponse,
+} = require('./config');
+const { createDesktopTokenStore } = require('./tokenStore');
 
 function getConfigPath() {
   return path.join(app.getPath('userData'), 'desktop-config.json');
 }
 
-function normalizeServerUrl(url) {
-  const clean = String(url || '').trim().replace(/\/+$/, '');
-  if (!/^https?:\/\//i.test(clean)) {
-    throw new Error('Server URL must start with http:// or https://');
-  }
-  const parsed = new URL(clean);
-  if (!['http:', 'https:'].includes(parsed.protocol)) {
-    throw new Error('Unsupported URL protocol');
-  }
-  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
-    throw new Error('Server URL must not include credentials, query parameters, or a fragment');
-  }
-  const localHost = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname.toLowerCase());
-  if (parsed.protocol === 'http:' && !localHost) {
-    throw new Error('Remote server URLs must use HTTPS');
-  }
-  return parsed.origin + (parsed.pathname === '/' ? '' : parsed.pathname);
+function getTokenPath() {
+  return path.join(app.getPath('userData'), 'desktop-session.enc');
 }
+
+const { loadDesktopToken, saveDesktopToken, clearDesktopToken } = createDesktopTokenStore({
+  fs,
+  getTokenPath,
+  safeStorage,
+});
 
 function loadConfig() {
   try {
     const raw = fs.readFileSync(getConfigPath(), 'utf8');
-    const parsed = JSON.parse(raw);
-    return { serverUrl: normalizeServerUrl(parsed.serverUrl) };
+    return parseDesktopConfigContent(raw, process.env);
   } catch {
-    return { serverUrl: DEFAULT_URL };
+    return parseDesktopConfigContent(null, process.env);
   }
 }
 
 function saveConfig(cfg) {
+  const normalized = resolveDesktopTargets(cfg, process.env);
   fs.mkdirSync(path.dirname(getConfigPath()), { recursive: true });
-  fs.writeFileSync(getConfigPath(), JSON.stringify(cfg, null, 2));
+  fs.writeFileSync(getConfigPath(), JSON.stringify(normalized, null, 2));
+  return normalized;
 }
 
-async function checkServerHealth(serverUrl) {
-  const clean = normalizeServerUrl(serverUrl);
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 7000);
-  try {
-    const fetchFn = typeof net?.fetch === 'function' ? net.fetch.bind(net) : fetch;
-    const res = await fetchFn(`${clean}/api/system/health`, { signal: controller.signal });
-    if (!res.ok) {
-      throw new Error(`Server responded with HTTP ${res.status}`);
-    }
-    const json = await res.json();
-    if (!json || typeof json.service !== 'string') {
-      throw new Error('Server did not return valid Prisha Production health metadata');
-    }
-    return { ok: true, serverUrl: clean, health: json };
-  } finally {
-    clearTimeout(timeout);
-  }
+function getElectronFetch() {
+  return typeof net?.fetch === 'function' ? net.fetch.bind(net) : fetch;
+}
+
+function getConnectFileUrl() {
+  return pathToFileURL(path.join(__dirname, 'connect.html')).href;
 }
 
 const gotLock = app.requestSingleInstanceLock();
@@ -68,10 +57,44 @@ if (!gotLock) {
 }
 
 let mainWindow = null;
+let sessionHooksRegistered = false;
+
+function registerPartitionSecurityHooks() {
+  if (sessionHooksRegistered) return;
+  sessionHooksRegistered = true;
+
+  const prishaSession = session.fromPartition('persist:prisha');
+
+  prishaSession.webRequest.onBeforeSendHeaders((details, callback) => {
+    const cfg = loadConfig();
+    const requestHeaders = applyDesktopAuthHeaders(
+      details.url,
+      details.requestHeaders,
+      cfg,
+      () => loadDesktopToken()
+    );
+    callback({ requestHeaders });
+  });
+
+  prishaSession.webRequest.onCompleted((details) => {
+    const cfg = loadConfig();
+    if (shouldClearDesktopTokenOnResponse(details.url, details.statusCode, cfg)) {
+      clearDesktopToken();
+    }
+  });
+
+  prishaSession.on('will-download', (event, item) => {
+    const cfg = loadConfig();
+    if (!isApprovedDownloadUrl(item.getURL(), cfg)) {
+      event.preventDefault();
+      item.cancel();
+    }
+  });
+}
 
 function createWindow() {
   const cfg = loadConfig();
-  const targetUrl = cfg.serverUrl || DEFAULT_URL;
+  const targetUrl = cfg.appUrl;
   const iconPath = path.join(__dirname, 'assets', 'icon.png');
 
   mainWindow = new BrowserWindow({
@@ -133,17 +156,24 @@ function createWindow() {
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
 
+  const connectFileUrl = getConnectFileUrl();
+
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const currentCfg = loadConfig();
+    if (!isApprovedNavigationUrl(url, currentCfg, connectFileUrl)) {
+      event.preventDefault();
+    }
+  });
+
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     try {
       const currentCfg = loadConfig();
-      const target = new URL(url);
-      const serverOrigin = new URL(currentCfg.serverUrl || DEFAULT_URL).origin;
-      // Same-server downloads/files keep authenticated Electron session cookies
-      if (target.origin === serverOrigin && target.pathname.startsWith('/api/')) {
+      if (isApprovedDownloadUrl(url, currentCfg)) {
         mainWindow.webContents.downloadURL(url);
         return { action: 'deny' };
       }
-      if (target.protocol === 'https:' || target.protocol === 'http:') {
+      const target = new URL(url);
+      if (target.protocol === 'https:') {
         shell.openExternal(url);
       }
     } catch {
@@ -165,14 +195,35 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  registerPartitionSecurityHooks();
+  const fetchImpl = getElectronFetch();
+  ipcMain.on('prisha:get-config-sync', (event) => {
+    event.returnValue = loadConfig();
+  });
   ipcMain.handle('prisha:get-config', () => loadConfig());
-  ipcMain.handle('prisha:test-server', (_evt, url) => checkServerHealth(url));
-  ipcMain.handle('prisha:set-server-url', async (_evt, url) => {
-    const clean = normalizeServerUrl(url);
-    await checkServerHealth(clean);
-    saveConfig({ serverUrl: clean });
-    if (mainWindow) await mainWindow.loadURL(clean);
-    return { serverUrl: clean };
+  ipcMain.handle('prisha:test-server', (_evt, payload) => {
+    const appUrl = typeof payload === 'string' ? payload : payload?.appUrl || payload?.serverUrl;
+    const apiUrl = typeof payload === 'string' ? payload : payload?.apiUrl || '';
+    return checkServerHealth(appUrl, apiUrl, fetchImpl);
+  });
+  ipcMain.handle('prisha:set-server-url', async (_evt, payload) => {
+    const appUrl = typeof payload === 'string' ? payload : payload?.appUrl || payload?.serverUrl;
+    const apiUrl = typeof payload === 'string' ? payload : payload?.apiUrl || '';
+    const health = await checkServerHealth(appUrl, apiUrl, fetchImpl);
+    const prev = loadConfig();
+    const saved = saveConfig({ appUrl: health.appUrl, apiUrl: health.apiUrl });
+    if (prev.apiUrl !== saved.apiUrl || prev.appUrl !== saved.appUrl) {
+      clearDesktopToken();
+    }
+    if (mainWindow) await mainWindow.loadURL(saved.appUrl);
+    return saved;
+  });
+  ipcMain.handle('prisha:set-auth-token', (_evt, token) => {
+    return { saved: saveDesktopToken(token) };
+  });
+  ipcMain.handle('prisha:clear-auth-token', () => {
+    clearDesktopToken();
+    return { ok: true };
   });
 
   createWindow();

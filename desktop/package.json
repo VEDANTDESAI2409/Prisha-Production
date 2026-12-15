@@ -8,6 +8,7 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
+    "test": "node --test desktop.test.js",
     "pack": "electron-builder --dir",
     "build:win": "electron-builder --win nsis portable"
   },
@@ -20,6 +21,8 @@
     },
     "files": [
       "main.js",
+      "config.js",
+      "tokenStore.js",
       "preload.js",
       "connect.html",
       "package.json",
@@ -46,7 +49,7 @@
     }
   },
   "devDependencies": {
-    "electron": "^33.2.0",
-    "electron-builder": "^25.1.8"
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.1"
   }
 }

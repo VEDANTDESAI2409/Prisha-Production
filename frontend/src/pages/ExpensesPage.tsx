@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Receipt, Plus, Edit2, Paperclip, History, Trash2 } from 'lucide-react';
-import { api, apiUrl } from '../lib/api';
+import { api, downloadFile } from '../lib/api';
+import { buildExpenseSavePayload } from '../lib/expensePayloads';
 import { useToast } from '../context/ToastContext';
 import { formatDate, formatDateTime, formatPaise, paiseToInputInr, rupeesInputToPaise, todayIST } from '../lib/format';
 import {
@@ -37,6 +38,7 @@ export function ExpensesPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingReceiptPath, setEditingReceiptPath] = useState<string | null>(null);
+  const [removeReceipt, setRemoveReceipt] = useState(false);
   const [form, setForm] = useState({
     title: '',
     expenseDate: todayIST(),
@@ -96,6 +98,7 @@ export function ExpensesPage() {
   const openNew = () => {
     setEditingId(null);
     setEditingReceiptPath(null);
+    setRemoveReceipt(false);
     setReceiptFile(null);
     setForm({
       title: '',
@@ -114,6 +117,7 @@ export function ExpensesPage() {
   const openEdit = (exp: any) => {
     setEditingId(exp.id);
     setEditingReceiptPath(exp.receipt_path || null);
+    setRemoveReceipt(false);
     setReceiptFile(null);
     setForm({
       title: exp.title,
@@ -163,44 +167,26 @@ export function ExpensesPage() {
     setSaving(true);
     try {
       const amountPaise = rupeesInputToPaise(form.amountInr);
-      if (editingId) {
-        await api.put(`/api/expenses/${editingId}`, {
-          title: form.title,
-          category: form.category,
-          amountPaise,
-          expenseDate: form.expenseDate,
-          paymentMethod: form.paymentMethod,
-          paidTo: form.paidTo,
-          description: form.description || null,
-          orderId: form.orderId || null,
-          editReason: form.editReason || 'Updated expense',
-        });
-        showToast('Expense updated (audit trail preserved)', 'success');
-      } else if (receiptFile) {
-        const fd = new FormData();
-        fd.append('title', form.title);
-        fd.append('category', form.category);
-        fd.append('amountPaise', String(amountPaise));
-        fd.append('expenseDate', form.expenseDate);
-        fd.append('paymentMethod', form.paymentMethod);
-        fd.append('paidTo', form.paidTo);
-        if (form.description) fd.append('description', form.description);
-        if (form.orderId) fd.append('orderId', form.orderId);
-        fd.append('receipt', receiptFile);
-        await api.post('/api/expenses', fd);
-        showToast('Expense & receipt recorded', 'success');
+      const req = buildExpenseSavePayload({
+        editingId,
+        form,
+        amountPaise,
+        receiptFile,
+        removeReceipt,
+      });
+      if (req.method === 'PUT') {
+        await api.put(req.path, req.body);
+        showToast(
+          receiptFile
+            ? 'Expense & receipt updated (audit trail preserved)'
+            : removeReceipt
+            ? 'Expense updated and receipt detached (audit trail preserved)'
+            : 'Expense updated (audit trail preserved)',
+          'success'
+        );
       } else {
-        await api.post('/api/expenses', {
-          title: form.title,
-          category: form.category,
-          amountPaise,
-          expenseDate: form.expenseDate,
-          paymentMethod: form.paymentMethod,
-          paidTo: form.paidTo,
-          description: form.description || null,
-          orderId: form.orderId || null,
-        });
-        showToast('Expense recorded', 'success');
+        await api.post(req.path, req.body);
+        showToast(receiptFile ? 'Expense & receipt recorded' : 'Expense recorded', 'success');
       }
       setModalOpen(false);
       load();
@@ -285,15 +271,23 @@ export function ExpensesPage() {
                     <td className="py-2.5 px-3 text-right">
                       <div className="inline-flex items-center justify-end gap-1">
                         {ex.receipt_path && (
-                          <a
-                            href={apiUrl(`/api/system/files/${encodeURIComponent(ex.receipt_path)}`)}
-                            target="_blank"
-                            rel="noreferrer"
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await downloadFile(
+                                  `/api/system/files/${encodeURIComponent(ex.receipt_path)}?download=1`,
+                                  `${ex.expense_code || 'receipt'}-${ex.receipt_path}`
+                                );
+                              } catch (err: any) {
+                                showToast(err.message || 'Failed to download receipt', 'error');
+                              }
+                            }}
                             title="View / Download Receipt"
-                            className="text-[#F4A261] hover:text-white p-1"
+                            className="text-[#F4A261] hover:text-white p-1 cursor-pointer"
                           >
                             <Paperclip className="w-3.5 h-3.5" />
-                          </a>
+                          </button>
                         )}
                         <button
                           type="button"
@@ -352,24 +346,61 @@ export function ExpensesPage() {
             </Select>
           </div>
           <Textarea label="Description / Details" rows={2} value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} />
-          {!editingId && (
-            <label className="block text-xs text-[#A3A3A3]">
-              Receipt Attachment (Optional — Image / PDF)
-              <input type="file" accept="image/*,.pdf" onChange={e => setReceiptFile(e.target.files?.[0] || null)} className="mt-1 block text-xs text-white" />
-            </label>
-          )}
-          {editingId && editingReceiptPath && (
-            <div className="text-xs flex items-center gap-2 text-[#A3A3A3]">
+          <label className="block text-xs text-[#A3A3A3]">
+            {editingId ? 'Replace / Attach Receipt (Optional — Image / PDF)' : 'Receipt Attachment (Optional — Image / PDF)'}
+            <input
+              type="file"
+              accept="image/*,.pdf"
+              onChange={e => {
+                const selected = e.target.files?.[0] || null;
+                setReceiptFile(selected);
+                if (selected) setRemoveReceipt(false);
+              }}
+              className="mt-1 block text-xs text-white"
+            />
+          </label>
+          {editingId && editingReceiptPath && !removeReceipt && (
+            <div className="text-xs flex flex-wrap items-center gap-2 text-[#A3A3A3]">
               <Paperclip className="w-3.5 h-3.5 text-[#F4A261]" />
               <span>Attached Receipt:</span>
-              <a
-                href={apiUrl(`/api/system/files/${encodeURIComponent(editingReceiptPath)}`)}
-                target="_blank"
-                rel="noreferrer"
-                className="text-[#F4A261] hover:underline font-medium"
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await downloadFile(
+                      `/api/system/files/${encodeURIComponent(editingReceiptPath)}?download=1`,
+                      editingReceiptPath
+                    );
+                  } catch (err: any) {
+                    showToast(err.message || 'Failed to download receipt', 'error');
+                  }
+                }}
+                className="text-[#F4A261] hover:underline font-medium cursor-pointer"
               >
-                View / Download Receipt
-              </a>
+                Download Receipt
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setReceiptFile(null);
+                  setRemoveReceipt(true);
+                }}
+                className="text-[#EF4444] hover:underline font-medium cursor-pointer ml-2"
+              >
+                Remove Receipt
+              </button>
+            </div>
+          )}
+          {editingId && removeReceipt && (
+            <div className="text-xs flex items-center gap-2 text-[#F4A261]">
+              <span>Receipt will be detached from this expense on save (audit history preserved).</span>
+              <button
+                type="button"
+                onClick={() => setRemoveReceipt(false)}
+                className="text-white underline cursor-pointer"
+              >
+                Undo
+              </button>
             </div>
           )}
           {editingId && (

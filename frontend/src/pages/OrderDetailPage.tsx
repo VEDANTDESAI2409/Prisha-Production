@@ -18,7 +18,7 @@ import {
   ReceiptIndianRupee,
   TrendingUp,
 } from 'lucide-react';
-import { api, apiUrl } from '../lib/api';
+import { api, downloadFile } from '../lib/api';
 import { useToast } from '../context/ToastContext';
 import {
   formatDateShort,
@@ -414,6 +414,7 @@ export function OrderDetailPage() {
     } catch (err: any) {
       showToast(err.message || 'Upload failed', 'error');
     } finally {
+      e.target.value = '';
       setUploadingFile(false);
     }
   };
@@ -1008,7 +1009,7 @@ export function OrderDetailPage() {
             <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F4A261] text-[#111111] text-xs font-semibold cursor-pointer">
               <Upload className="w-3.5 h-3.5" />
               {uploadingFile ? 'Uploading...' : 'Upload Image / PDF'}
-              <input type="file" className="hidden" onChange={handleFileUpload} disabled={uploadingFile} />
+              <input type="file" accept="image/*,.pdf,.csv,.xls,.xlsx" className="hidden" onChange={handleFileUpload} disabled={uploadingFile} />
             </label>
           </div>
           {attachments.length === 0 ? (
@@ -1022,15 +1023,20 @@ export function OrderDetailPage() {
                     <div className="text-[#A3A3A3]">{Math.round(att.size_bytes / 1024)} KB</div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    <a
-                      href={apiUrl(`/api/system/files/${encodeURIComponent(att.storage_path)}`)}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="p-1.5 rounded hover:bg-[#2D2D2D] text-[#F4A261]"
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await downloadFile(`/api/system/files/${encodeURIComponent(att.storage_path)}?download=1`, att.file_name || att.storage_path);
+                        } catch (err: any) {
+                          showToast(err.message || 'Failed to download attachment', 'error');
+                        }
+                      }}
+                      className="p-1.5 rounded hover:bg-[#2D2D2D] text-[#F4A261] cursor-pointer"
                       title="Open / Download"
                     >
                       <Download className="w-4 h-4" />
-                    </a>
+                    </button>
                     <button
                       onClick={async () => {
                         try {

@@ -40,33 +40,99 @@ export function isRequestHttps(req: Request): boolean {
   return false;
 }
 
-export function setSessionCookie(req: Request, res: Response, rawToken: string, expiresAtDate: Date) {
+function getEffectiveRequestOrigin(req: Request): string | null {
+  const host = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+  if (!host) return null;
+  return `${isRequestHttps(req) ? 'https' : 'http'}://${host}`;
+}
+
+export function resolveSessionCookieOptions(req: Request): {
+  httpOnly: true;
+  secure: boolean;
+  sameSite: 'lax' | 'strict' | 'none';
+  path: '/';
+  domain?: string;
+  partitioned?: true;
+} {
   const https = isRequestHttps(req);
-  const cookieOpts: any = {
+  let sameSite: 'lax' | 'strict' | 'none';
+
+  if (env.cookieSameSite) {
+    sameSite = !https && env.cookieSameSite === 'none' ? 'lax' : env.cookieSameSite;
+  } else if (env.cookieDomain) {
+    // Subdomain sharing under one registrable domain is first-party / same-site
+    sameSite = 'lax';
+  } else if (!https) {
+    sameSite = 'lax';
+  } else {
+    const reqOrigin = req.get('origin');
+    const serverOrigin = getEffectiveRequestOrigin(req);
+    sameSite = !reqOrigin || (serverOrigin !== null && reqOrigin === serverOrigin) ? 'lax' : 'none';
+  }
+
+  const cookieOpts: {
+    httpOnly: true;
+    secure: boolean;
+    sameSite: 'lax' | 'strict' | 'none';
+    path: '/';
+    domain?: string;
+    partitioned?: true;
+  } = {
     httpOnly: true,
     secure: https,
-    sameSite: https ? 'none' : 'lax',
-    expires: expiresAtDate,
+    sameSite,
     path: '/',
   };
-  if (https) {
+
+  if (env.cookieDomain) {
+    cookieOpts.domain = env.cookieDomain;
+  }
+  if (https && sameSite === 'none' && !env.cookieDomain) {
     cookieOpts.partitioned = true;
   }
-  res.cookie(SESSION_COOKIE_NAME, rawToken, cookieOpts);
+  return cookieOpts;
+}
+
+export function setSessionCookie(req: Request, res: Response, rawToken: string, expiresAtDate: Date) {
+  const cookieOpts = resolveSessionCookieOptions(req);
+  res.cookie(SESSION_COOKIE_NAME, rawToken, { ...cookieOpts, expires: expiresAtDate });
 }
 
 export function clearSessionCookie(req: Request, res: Response) {
-  const https = isRequestHttps(req);
-  const cookieOpts: any = {
-    httpOnly: true,
-    secure: https,
-    sameSite: https ? 'none' : 'lax',
-    path: '/',
-  };
-  if (https) {
-    cookieOpts.partitioned = true;
-  }
+  const cookieOpts = resolveSessionCookieOptions(req);
   res.clearCookie(SESSION_COOKIE_NAME, cookieOpts);
+}
+
+export function csrfOriginGuard(req: Request, res: Response, next: NextFunction) {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+    return next();
+  }
+  const hasCookieToken = Boolean(req.cookies?.[SESSION_COOKIE_NAME]);
+  const authHeader = req.get('authorization');
+  const usesBearer = Boolean(authHeader && authHeader.startsWith('Bearer ') && authHeader.slice(7).trim());
+  if (!hasCookieToken || usesBearer) {
+    return next();
+  }
+
+  const origin = req.get('origin');
+  const fetchSite = (req.get('sec-fetch-site') || '').toLowerCase();
+  const serverOrigin = getEffectiveRequestOrigin(req);
+
+  if (origin) {
+    const allowed =
+      (serverOrigin !== null && origin === serverOrigin) ||
+      env.corsOrigin.includes(origin) ||
+      (env.nodeEnv !== 'production' && (env.corsOrigin.length === 0 || origin.endsWith('.e2b.app')));
+    if (!allowed) {
+      return res.status(403).json({ error: 'Cross-site request rejected by CSRF origin check.' });
+    }
+    return next();
+  }
+
+  if (fetchSite === 'cross-site') {
+    return res.status(403).json({ error: 'Cross-site cookie mutation rejected.' });
+  }
+  return next();
 }
 
 export function extractTokenFromRequest(req: Request): string | null {

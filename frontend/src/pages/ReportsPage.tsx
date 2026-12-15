@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Download, FileSpreadsheet, FileText, Printer } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, downloadFile } from '../lib/api';
 import { useToast } from '../context/ToastContext';
 import { Button, Card, Input, LoadingState, PageHeader, StatCard } from '../components/ui/Primitives';
 
@@ -76,6 +76,8 @@ export function ReportsPage() {
     load();
   }, [reportKey]);
 
+  const [exportingFormat, setExportingFormat] = useState<'xlsx' | 'csv' | 'pdf' | null>(null);
+
   const exportUrl = (fmt: 'xlsx' | 'csv' | 'pdf') => {
     const q = new URLSearchParams({ format: fmt });
     if (startDate && endDate) {
@@ -89,6 +91,17 @@ export function ReportsPage() {
     return `/api/reports/${reportKey}/export?${q}`;
   };
 
+  const handleExport = async (fmt: 'xlsx' | 'csv' | 'pdf') => {
+    setExportingFormat(fmt);
+    try {
+      await downloadFile(exportUrl(fmt), `prisha-${reportKey}.${fmt}`);
+    } catch (err: any) {
+      showToast(err.message || `Failed to export ${fmt.toUpperCase()} report`, 'error');
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -96,15 +109,15 @@ export function ReportsPage() {
         subtitle="All 20 operational, inventory, attendance, payroll & P&L reports with Excel, CSV, PDF & Print support"
         actions={
           <div className="flex flex-wrap gap-2 no-print">
-            <a href={exportUrl('xlsx')} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2D2D2D] hover:bg-[#383838] text-xs font-medium text-white border border-[#383838]">
+            <Button size="sm" variant="secondary" loading={exportingFormat === 'xlsx'} onClick={() => handleExport('xlsx')}>
               <FileSpreadsheet className="w-3.5 h-3.5 text-[#22C55E]" /> Excel
-            </a>
-            <a href={exportUrl('csv')} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2D2D2D] hover:bg-[#383838] text-xs font-medium text-white border border-[#383838]">
+            </Button>
+            <Button size="sm" variant="secondary" loading={exportingFormat === 'csv'} onClick={() => handleExport('csv')}>
               <Download className="w-3.5 h-3.5 text-[#F4A261]" /> CSV
-            </a>
-            <a href={exportUrl('pdf')} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2D2D2D] hover:bg-[#383838] text-xs font-medium text-white border border-[#383838]">
+            </Button>
+            <Button size="sm" variant="secondary" loading={exportingFormat === 'pdf'} onClick={() => handleExport('pdf')}>
               <FileText className="w-3.5 h-3.5 text-[#EF4444]" /> PDF
-            </a>
+            </Button>
             <Button size="sm" variant="secondary" onClick={() => window.print()}>
               <Printer className="w-3.5 h-3.5" /> Print
             </Button>

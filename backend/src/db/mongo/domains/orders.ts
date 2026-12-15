@@ -41,7 +41,7 @@ export const orderInputSchema = z.object({
   estimatedCostPaise: z.coerce.number().int().min(0).default(0),
   advanceReceivedPaise: z.coerce.number().int().min(0).optional(),
   advancePaymentMethod: z.string().trim().max(40).optional(),
-  advancePaymentRef: z.string().trim().max(80).optional(),
+  advancePaymentRef: z.string().trim().max(80).optional().nullable(),
   specialInstructions: z.string().trim().max(1500).optional().nullable(),
   internalNotes: z.string().trim().max(1500).optional().nullable(),
   ytLiveSessionName: z.string().trim().max(180).optional().nullable(),
@@ -358,15 +358,43 @@ export async function duplicateOrder(orderId: string, adminId: string, store: Mo
 
 export async function createOrderAttachment(
   orderId: string,
-  input: { fileName: string; mimeType: string; sizeBytes: number; storagePath: string; note?: string | null },
+  input: {
+    fileName: string;
+    mimeType: string;
+    sizeBytes: number;
+    storagePath: string;
+    gridfsFileId?: string | null;
+    sha256?: string | null;
+    note?: string | null;
+  },
   adminId: string,
   store: MongoDomainStore = defaultMongoDomainStore
 ) {
-  const body = z.object({ fileName: z.string().min(1), mimeType: z.string().min(1), sizeBytes: z.number().int().nonnegative(), storagePath: z.string().min(1), note: z.string().max(500).nullable().optional() }).parse(input);
+  const body = z.object({
+    fileName: z.string().min(1),
+    mimeType: z.string().min(1),
+    sizeBytes: z.number().int().nonnegative(),
+    storagePath: z.string().min(1),
+    gridfsFileId: z.string().min(1).nullable().optional(),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/).nullable().optional(),
+    note: z.string().max(500).nullable().optional(),
+  }).parse(input);
   return runDomainTransaction(store, async (session: ClientSession) => {
     const order = await store.database().collection<OrderDocument>('orders').findOne({ _id: orderId, is_deleted: 0 }, { session });
     if (!order) throw new MongoDomainError('Order not found.', 404, 'not_found');
-    const attachment: OrderAttachmentDocument = { _id: newMongoId(), order_id: orderId, file_name: body.fileName, mime_type: body.mimeType, size_bytes: body.sizeBytes, storage_path: body.storagePath, note: body.note ?? null, uploaded_by_admin_id: adminId, created_at: new Date().toISOString() };
+    const attachment: OrderAttachmentDocument = {
+      _id: newMongoId(),
+      order_id: orderId,
+      file_name: body.fileName,
+      mime_type: body.mimeType,
+      size_bytes: body.sizeBytes,
+      storage_path: body.storagePath,
+      gridfs_file_id: body.gridfsFileId ?? null,
+      sha256: body.sha256 ?? null,
+      note: body.note ?? null,
+      uploaded_by_admin_id: adminId,
+      created_at: new Date().toISOString(),
+    };
     await store.database().collection<OrderAttachmentDocument>('order_attachments').insertOne(attachment, { session });
     await writeMongoActivity(store, { adminId, action: 'ATTACHMENT_UPLOADED', entityType: 'ORDER', entityId: orderId, summary: `Uploaded ${body.fileName} to ${order.order_code}` }, session);
     return { attachment: toApiDocument(attachment) };

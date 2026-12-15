@@ -32,6 +32,9 @@ export function normalizeDomainWriteError(error: unknown): never {
   if (normalized.kind === 'duplicate') {
     throw new MongoDomainError('A record with one of these values already exists.', 409, 'duplicate');
   }
+  if (normalized.kind === 'conflict') {
+    throw new MongoDomainError(normalized.message, 409, 'conflict');
+  }
   throw normalized;
 }
 

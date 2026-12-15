@@ -1,8 +1,8 @@
 import { Router } from 'express';
-import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
 import { getMongoReport } from '../db/mongo/domains/reports';
 import { requireAdmin } from '../middleware/auth';
+import { buildCsvDocument, buildXlsxBuffer } from '../services/spreadsheetService';
 import { resolveDateRange, todayIST } from '../utils/dates';
 
 const router = Router();
@@ -45,24 +45,21 @@ router.get('/:reportType/export', async (req, res, next) => {
     const filenameBase = `prisha-${data.reportType}-${todayIST()}`;
 
     if (format === 'csv') {
-        const esc = (v: unknown) => {
-          let s = String(v ?? '');
-          if (/^[\s\u0000-\u001f]*[=+@-]/.test(s)) s = `'${s}`;
-        return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-      };
-      const lines = [
-        data.columns.map(c => esc(c.label)).join(','),
-        ...data.rows.map(r => data.columns.map(c => esc(r[c.key])).join(',')),
-      ];
+      const csvText = buildCsvDocument(
+        data.columns.map(c => c.label),
+        data.rows.map(r => data.columns.map(c => r[c.key]))
+      );
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="${filenameBase}.csv"`);
-      return res.send(lines.join('\n'));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.send(csvText);
     }
 
     if (format === 'pdf') {
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `attachment; filename="${filenameBase}.pdf"`);
       const doc = new PDFDocument({ margin: 36, size: 'A4', layout: 'landscape' });
+      doc.on('error', next);
       doc.pipe(res);
 
       doc.fontSize(16).fillColor('#111111').text(`PRISHA PRODUCTION — ${data.title}`);
@@ -108,26 +105,27 @@ router.get('/:reportType/export', async (req, res, next) => {
     }
 
     // Default: Excel (.xlsx)
-    const wb = new ExcelJS.Workbook();
-    const ws = wb.addWorksheet(data.title.slice(0, 31));
-    ws.addRow([`Prisha Production — ${data.title}`]);
-    ws.addRow([`Period: ${range.label}`, range.startDate || '', range.endDate || '']);
-    ws.addRow([]);
-    ws.addRow(data.columns.map(c => c.label));
-    for (const r of data.rows) {
-      ws.addRow(data.columns.map(c => r[c.key] ?? ''));
-    }
-    ws.addRow([]);
-    ws.addRow(['Summary', ...Object.entries(data.summary).map(([k, v]) => `${k}: ${v}`)]);
-
-    ws.columns.forEach(col => {
-      col.width = 18;
-    });
+    const buffer = buildXlsxBuffer([
+      {
+        sheetName: data.title.slice(0, 31),
+        boldFirstRow: true,
+        columns: data.columns.map(() => ({ width: 18 })),
+        rows: [
+          [`Prisha Production — ${data.title}`],
+          [`Period: ${range.label}`, range.startDate || '', range.endDate || ''],
+          [],
+          data.columns.map(c => c.label),
+          ...data.rows.map(r => data.columns.map(c => (r[c.key] ?? '') as string | number | boolean)),
+          [],
+          ['Summary', ...Object.entries(data.summary).map(([k, v]) => `${k}: ${v}`)],
+        ],
+      },
+    ]);
 
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${filenameBase}.xlsx"`);
-    await wb.xlsx.write(res);
-    res.end();
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(buffer);
   } catch (err) {
     next(err);
   }

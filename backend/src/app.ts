@@ -5,6 +5,7 @@ import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import helmet from 'helmet';
 import { env, validateProductionEnvironment } from './config/env';
+import { csrfOriginGuard } from './middleware/auth';
 import { apiRateLimiter } from './middleware/rateLimit';
 import { errorHandler } from './middleware/errorHandler';
 
@@ -45,15 +46,18 @@ export function createApp() {
         if (!origin) return cb(null, true);
         if (env.nodeEnv === 'production') {
           if (env.corsOrigin.includes(origin)) return cb(null, true);
-          return cb(new Error('Origin not allowed by CORS'));
+          return cb(Object.assign(new Error('Origin not allowed by CORS'), { statusCode: 403 }));
         }
         if (env.corsOrigin.length === 0) return cb(null, true);
         if (env.corsOrigin.includes(origin) || origin.endsWith('.e2b.app')) {
           return cb(null, true);
         }
-        return cb(new Error('Origin not allowed by CORS'));
+        return cb(Object.assign(new Error('Origin not allowed by CORS'), { statusCode: 403 }));
       },
       credentials: true,
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Client-Type'],
+      exposedHeaders: ['Content-Disposition'],
     })
   );
 
@@ -61,6 +65,7 @@ export function createApp() {
   app.use(express.json({ limit: '5mb' }));
   app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 
+  app.use('/api', csrfOriginGuard);
   app.use('/api', apiRateLimiter);
 
   app.use('/api/auth', authRoutes);

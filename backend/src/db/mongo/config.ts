@@ -5,6 +5,7 @@ export interface MongoConnectionConfig {
 
 export interface MongoEnvironment {
   MONGODB_URI?: string;
+  MONGODB_DB_NAME?: string;
 }
 
 export class MongoConfigurationError extends Error {
@@ -37,6 +38,13 @@ export function resolveMongoConfig(
     if (pathname) databaseName = decodeURIComponent(pathname);
   } catch {
     throw new MongoConfigurationError('MONGODB_URI is not a valid MongoDB connection string.');
+  }
+  const explicitDbName = source.MONGODB_DB_NAME?.trim();
+  if (explicitDbName) {
+    if (/[/\\. "$*<>:|?]/.test(explicitDbName)) {
+      throw new MongoConfigurationError('MONGODB_DB_NAME contains invalid characters.');
+    }
+    databaseName = explicitDbName;
   }
   return { uri, databaseName };
 }

@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { api, setUnauthorizedHandler } from '../lib/api';
+import { api, setUnauthorizedHandler, syncDesktopRuntimeConfig } from '../lib/api';
 import { syncRegisteredPushTokenIfGranted, unregisterWebPush } from '../lib/pushNotifications';
 
 export interface AdminUser {
@@ -48,6 +48,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshStatus = useCallback(async () => {
     try {
+      await syncDesktopRuntimeConfig();
       const data = await api.get('/api/auth/status');
       setState({
         loading: false,

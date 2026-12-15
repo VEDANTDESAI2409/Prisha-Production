@@ -8,7 +8,8 @@ import {
   type TransactionOptions,
 } from 'mongodb';
 import { resolveMongoConfig, type MongoConnectionConfig } from './config';
-import { MongoInfrastructureError, normalizeMongoError } from './errors';
+import { ensureSrvDnsServers } from './dnsSupport';
+import { classifyMongoConnectionError, MongoInfrastructureError, normalizeMongoError } from './errors';
 
 export type MongoSessionHandle = Pick<ClientSession, 'withTransaction' | 'endSession'>;
 
@@ -42,6 +43,7 @@ export interface MongoHealthResult {
 export class MongoConnectionManager {
   private client: MongoClientHandle | undefined;
   private database: MongoDatabaseHandle | undefined;
+  private databaseName: string | undefined;
   private connectionTask: Promise<MongoDatabaseHandle> | undefined;
   private configIdentity: string | undefined;
 
@@ -50,7 +52,10 @@ export class MongoConnectionManager {
     private readonly clientOptions: MongoClientOptions = {}
   ) {}
 
-  async connect(config: MongoConnectionConfig = resolveMongoConfig()): Promise<MongoDatabaseHandle> {
+  async connect(
+    config: MongoConnectionConfig = resolveMongoConfig(),
+    clientFactoryOverride?: MongoClientFactory
+  ): Promise<MongoDatabaseHandle> {
     const identity = `${config.uri}\0${config.databaseName}`;
 
     if (this.database) {
@@ -71,7 +76,11 @@ export class MongoConnectionManager {
       return this.connectionTask;
     }
 
-    const client = this.clientFactory(config.uri, this.clientOptions);
+    const factory = clientFactoryOverride ?? this.clientFactory;
+    if (factory === defaultClientFactory) {
+      await ensureSrvDnsServers(config.uri);
+    }
+    const client = factory(config.uri, this.clientOptions);
     this.configIdentity = identity;
     const task = (async () => {
       try {
@@ -79,15 +88,16 @@ export class MongoConnectionManager {
         const database = client.db(config.databaseName);
         this.client = client;
         this.database = database;
+        this.databaseName = config.databaseName;
         return database;
-      } catch {
+      } catch (error) {
         this.configIdentity = undefined;
         try {
           await client.close();
         } catch {
           // Retain the safe connection error rather than exposing driver details.
         }
-        throw new MongoInfrastructureError('MongoDB connection failed.');
+        throw classifyMongoConnectionError(error);
       }
     })();
 
@@ -110,12 +120,17 @@ export class MongoConnectionManager {
     return this.database !== undefined;
   }
 
+  getDatabaseName(): string {
+    return this.databaseName || 'prisha_production';
+  }
+
   async close(): Promise<void> {
     if (this.connectionTask) await this.connectionTask;
 
     const client = this.client;
     this.client = undefined;
     this.database = undefined;
+    this.databaseName = undefined;
     this.configIdentity = undefined;
 
     if (!client) return;
@@ -170,6 +185,9 @@ export class MongoConnectionManager {
       );
       return result;
     } catch (error) {
+      if (error instanceof Error && (error.name === 'MongoDomainError' || error.name === 'ZodError')) {
+        throw error;
+      }
       throw normalizeMongoError(error);
     } finally {
       try {
@@ -184,9 +202,10 @@ export class MongoConnectionManager {
 export const mongoConnection = new MongoConnectionManager();
 
 export async function connectMongo(
-  config?: MongoConnectionConfig
+  config?: MongoConnectionConfig,
+  clientFactoryOverride?: MongoClientFactory
 ): Promise<MongoDatabaseHandle> {
-  return mongoConnection.connect(config);
+  return mongoConnection.connect(config, clientFactoryOverride);
 }
 
 export async function closeMongo(): Promise<void> {

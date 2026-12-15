@@ -1,7 +1,7 @@
 import path from 'path';
-import crypto from 'crypto';
 import multer from 'multer';
-import { env } from '../config/env';
+
+export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 const ALLOWED_MIMES = new Set([
   'image/png',
@@ -15,28 +15,60 @@ const ALLOWED_MIMES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 ]);
 
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => {
-    cb(null, env.uploadsDir);
-  },
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase().replace(/[^.a-z0-9]/g, '');
-    cb(null, `${crypto.randomUUID()}${ext}`);
-  },
-});
+const ALLOWED_EXTENSIONS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.pdf',
+  '.csv',
+  '.xls',
+  '.xlsx',
+]);
 
 export const uploadSingleFile = multer({
-  storage,
-  limits: { fileSize: 10 * 1024 * 1024 },
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_UPLOAD_BYTES },
   fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (!ALLOWED_EXTENSIONS.has(ext)) {
+      return cb(Object.assign(new Error(`Unsupported or unsafe file extension: ${ext || 'none'}`), { statusCode: 400 }));
+    }
     if (!ALLOWED_MIMES.has(file.mimetype)) {
-      return cb(new Error(`Unsupported file type: ${file.mimetype}`));
+      return cb(Object.assign(new Error(`Unsupported file type: ${file.mimetype}`), { statusCode: 400 }));
     }
     cb(null, true);
   },
 });
 
+const SPREADSHEET_ALLOWED_MIMES = new Set([
+  'text/csv',
+  'application/csv',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/octet-stream',
+]);
+
+const SPREADSHEET_ALLOWED_EXTS = new Set(['.csv', '.xlsx']);
+
 export const uploadSpreadsheetMemory = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 },
+  limits: { fileSize: MAX_UPLOAD_BYTES },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (!SPREADSHEET_ALLOWED_EXTS.has(ext)) {
+      return cb(Object.assign(new Error(`Unsupported spreadsheet extension: ${ext || 'none'}. Use .xlsx or .csv.`), { statusCode: 400 }));
+    }
+    const mime = String(file.mimetype || '').toLowerCase();
+    if (mime && !SPREADSHEET_ALLOWED_MIMES.has(mime)) {
+      return cb(Object.assign(new Error(`Unsupported spreadsheet MIME type: ${file.mimetype}`), { statusCode: 400 }));
+    }
+    cb(null, true);
+  },
+});
+
+export const uploadBackupMemory = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 50 * 1024 * 1024 },
 });

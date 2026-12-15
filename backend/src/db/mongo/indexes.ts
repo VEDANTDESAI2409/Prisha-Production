@@ -150,6 +150,6 @@ export async function initializeMongoIndexes(db: MongoIndexDatabase): Promise<vo
       }
     }
   } catch {
-    throw new MongoInfrastructureError('MongoDB index initialization failed.');
+    throw new MongoInfrastructureError('MongoDB index initialization failed.', 'operation', 'index_init');
   }
 }

@@ -1,6 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { resolveMongoConfig } from '../db/mongo/config';
+import { loadProjectEnv } from './loadEnv';
 
 // Enforce Asia/Kolkata timezone globally
 process.env.TZ = process.env.TZ || 'Asia/Kolkata';
@@ -9,33 +11,7 @@ const BACKEND_ROOT = path.resolve(__dirname, '../..');
 const DATA_DIR = path.join(BACKEND_ROOT, 'data');
 const UPLOADS_DIR = path.join(BACKEND_ROOT, 'uploads');
 
-function loadDotEnvIfPresent() {
-  const candidates = [
-    path.join(BACKEND_ROOT, '.env'),
-    path.resolve(BACKEND_ROOT, '..', '.env'),
-  ];
-  for (const envPath of candidates) {
-    if (fs.existsSync(envPath)) {
-      const content = fs.readFileSync(envPath, 'utf8');
-      for (const rawLine of content.split(/\r?\n/)) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith('#')) continue;
-        const eqIdx = line.indexOf('=');
-        if (eqIdx === -1) continue;
-        const key = line.slice(0, eqIdx).trim();
-        let val = line.slice(eqIdx + 1).trim();
-        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-          val = val.slice(1, -1);
-        }
-        if (!(key in process.env)) {
-          process.env[key] = val;
-        }
-      }
-    }
-  }
-}
-
-loadDotEnvIfPresent();
+loadProjectEnv({ backendRoot: BACKEND_ROOT });
 
 function ensureRuntimeSecrets(): { sessionSecret: string; cookieSecret: string } {
   if (process.env.NODE_ENV === 'production') {
@@ -77,6 +53,26 @@ function ensureRuntimeSecrets(): { sessionSecret: string; cookieSecret: string }
 
 const runtimeSecrets = ensureRuntimeSecrets();
 
+function parseCookieSameSite(rawValue: string | undefined): 'lax' | 'strict' | 'none' | null {
+  const normalized = (rawValue || '').trim().toLowerCase();
+  if (!normalized) return null;
+  if (normalized === 'lax' || normalized === 'strict' || normalized === 'none') {
+    return normalized;
+  }
+  throw new Error('COOKIE_SAME_SITE must be one of: lax, strict, none.');
+}
+
+function validateCookieDomain(domain: string): void {
+  if (!domain) return;
+  if (/[:/\s*?]|^https?:\/\//i.test(domain)) {
+    throw new Error('COOKIE_DOMAIN must be a hostname or dot-prefixed domain (for example .yourdomain.com) without scheme or port.');
+  }
+  const bare = domain.startsWith('.') ? domain.slice(1) : domain;
+  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(bare)) {
+    throw new Error('COOKIE_DOMAIN must be a valid multi-label domain name.');
+  }
+}
+
 export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   port: Number(process.env.PORT || 5000),
@@ -87,6 +83,8 @@ export const env = {
   uploadsDir: UPLOADS_DIR,
   sessionSecret: runtimeSecrets.sessionSecret,
   cookieSecret: runtimeSecrets.cookieSecret,
+  cookieDomain: (process.env.COOKIE_DOMAIN || '').trim(),
+  cookieSameSite: parseCookieSameSite(process.env.COOKIE_SAME_SITE),
   sessionTtlHours: Number(process.env.SESSION_TTL_HOURS || 168),
   corsOrigin: (process.env.CORS_ORIGIN || '').split(',').map(s => s.trim()).filter(Boolean),
   smtp: {
@@ -108,6 +106,8 @@ export const env = {
 
 export function validateProductionEnvironment(): void {
   if (env.nodeEnv !== 'production') return;
+  resolveMongoConfig();
+  validateCookieDomain(env.cookieDomain);
   if (!env.corsOrigin.length) throw new Error('Production requires an explicit HTTPS CORS_ORIGIN allowlist.');
   for (const origin of env.corsOrigin) {
     let parsed: URL;
@@ -116,6 +116,12 @@ export function validateProductionEnvironment(): void {
   }
   const smtpConfigured = Boolean(env.smtp.host || env.smtp.user || env.smtp.pass);
   if (smtpConfigured && !env.smtp.isConfigured) throw new Error('SMTP configuration is incomplete.');
+  validateWorkerEnvironment();
+}
+
+export function validateWorkerEnvironment(): void {
+  if (env.nodeEnv !== 'production') return;
+  resolveMongoConfig();
   const fcmConfigured = Boolean(env.fcm.projectId || env.fcm.clientEmail || env.fcm.privateKey);
   if (fcmConfigured && !env.fcm.isConfigured) throw new Error('FCM configuration is incomplete.');
 }

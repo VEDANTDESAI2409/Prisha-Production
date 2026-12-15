@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Database, Download, KeyRound, ShieldCheck, Trash2, Upload } from 'lucide-react';
-import { api, apiUrl } from '../lib/api';
+import { api, downloadFile } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { formatDateTime, paiseToInputInr, rupeesInputToPaise } from '../lib/format';
@@ -60,16 +60,21 @@ export function SettingsPage() {
   const [sessions, setSessions] = useState<any[]>([]);
   const [healthInfo, setHealthInfo] = useState<any>(null);
   const [demoStats, setDemoStats] = useState<any>(null);
+  const [backupStatus, setBackupStatus] = useState<any>(null);
+  const [backupFile, setBackupFile] = useState<File | null>(null);
+  const [dryRunResult, setDryRunResult] = useState<any>(null);
+  const [restoreConfirmText, setRestoreConfirmText] = useState('');
   const [busyAction, setBusyAction] = useState('');
 
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [setRes, meRes, demoRes, healthRes] = await Promise.all([
+      const [setRes, meRes, demoRes, healthRes, backupStatusRes] = await Promise.all([
         api.get('/api/settings'),
         api.get('/api/auth/me'),
         api.get('/api/system/demo-status'),
         api.get('/api/system/health'),
+        api.get('/api/system/backup/status').catch(() => null),
       ]);
 
       const s = setRes.settings;
@@ -94,6 +99,7 @@ export function SettingsPage() {
       setSessions(meRes.sessions || []);
       setDemoStats(demoRes);
       setHealthInfo(healthRes);
+      setBackupStatus(backupStatusRes);
     } catch (err: any) {
       showToast(err.message || 'Failed to load settings', 'error');
     } finally {
@@ -224,6 +230,82 @@ export function SettingsPage() {
     await api.post(`/api/auth/sessions/${id}/revoke`);
     showToast('Session revoked', 'info');
     loadAll();
+  };
+
+  const handleDownloadBackup = async () => {
+    setBusyAction('backup-download');
+    try {
+      await downloadFile('/api/system/backup/json', 'prisha-backup.json');
+      showToast('Backup downloaded securely', 'success');
+    } catch (err: any) {
+      showToast(err.message || 'Failed to download backup', 'error');
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const maxBackupUploadBytes = backupStatus?.limits?.maxBackupUploadBytes || 50 * 1024 * 1024;
+
+  const handleDryRunRestore = async () => {
+    if (!backupFile) {
+      showToast('Select a .json backup file first', 'warning');
+      return;
+    }
+    if (backupFile.size > maxBackupUploadBytes) {
+      showToast(`Backup file exceeds the ${Math.round(maxBackupUploadBytes / (1024 * 1024))} MB upload limit.`, 'error');
+      return;
+    }
+    setBusyAction('dry-run');
+    setDryRunResult(null);
+    setRestoreConfirmText('');
+    try {
+      const fd = new FormData();
+      fd.append('backupFile', backupFile);
+      fd.append('dryRun', 'true');
+      const res = await api.post('/api/system/backup/restore', fd);
+      setDryRunResult(res);
+      if (res.validation?.valid) {
+        showToast('Backup validated cleanly (dry-run passed)', 'success');
+      } else {
+        showToast('Backup validation reported errors', 'error');
+      }
+    } catch (err: any) {
+      showToast(err.message || 'Backup validation failed', 'error');
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleExecuteRestore = async () => {
+    if (!backupFile) return;
+    if (backupFile.size > maxBackupUploadBytes) {
+      showToast(`Backup file exceeds the ${Math.round(maxBackupUploadBytes / (1024 * 1024))} MB upload limit.`, 'error');
+      return;
+    }
+    if (restoreConfirmText.trim() !== 'RESTORE_MONGODB_BACKUP') {
+      showToast('Type RESTORE_MONGODB_BACKUP exactly to confirm restore', 'warning');
+      return;
+    }
+    setBusyAction('restore');
+    try {
+      const fd = new FormData();
+      fd.append('backupFile', backupFile);
+      fd.append('dryRun', 'false');
+      fd.append('confirmation', 'RESTORE_MONGODB_BACKUP');
+      const res = await api.post('/api/system/backup/restore', fd);
+      setDryRunResult(res);
+      setBackupFile(null);
+      setRestoreConfirmText('');
+      showToast(
+        `Restore complete (${res.restoredCollections} collections, ${res.restoredFiles} GridFS files)`,
+        'success'
+      );
+      loadAll();
+    } catch (err: any) {
+      showToast(err.message || 'Restore failed', 'error');
+    } finally {
+      setBusyAction('');
+    }
   };
 
   if (loading) return <LoadingState />;
@@ -359,21 +441,125 @@ export function SettingsPage() {
             </div>
           </div>
 
-          <div className="space-y-2">
-            <div className="text-xs font-medium text-white">Download Backups</div>
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-medium text-white">MongoDB + GridFS Backups</div>
+              {backupStatus && (
+                <Badge tone="neutral">
+                  v{backupStatus.backupVersion} · {backupStatus.collectionsCount} collections · {backupStatus.gridfs?.totalFiles ?? 0} files
+                </Badge>
+              )}
+            </div>
+            {backupStatus && (
+              <div className="text-[11px] text-[#A3A3A3] space-y-1">
+                <div>
+                  Database: <code className="text-white">{backupStatus.databaseName}</code> · GridFS Bucket:{' '}
+                  <code className="text-white">{backupStatus.gridfs?.bucketName}</code> (
+                  {Math.round((backupStatus.gridfs?.totalBytes || 0) / 1024)} KB) · Upload restore cap:{' '}
+                  {Math.round((maxBackupUploadBytes || 50 * 1024 * 1024) / (1024 * 1024))} MB
+                </div>
+                {backupStatus.limits?.exceedsRestoreUploadLimit && (
+                  <div className="text-[#F4A261]">
+                    Attachment size exceeds ~32 MB; pair JSON exports with MongoDB Atlas snapshots/PITR for full restore.
+                  </div>
+                )}
+              </div>
+            )}
             <div className="flex flex-wrap gap-2">
-              <a
-                href={apiUrl('/api/system/backup/json')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2D2D2D] hover:bg-[#383838] text-xs font-medium text-white border border-[#383838]"
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                loading={busyAction === 'backup-download'}
+                onClick={handleDownloadBackup}
               >
-                <Download className="w-3.5 h-3.5 text-[#F4A261]" /> Full JSON Export
-              </a>
-              <a
-                href={apiUrl('/api/system/backup/db')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2D2D2D] hover:bg-[#383838] text-xs font-medium text-white border border-[#383838]"
-              >
-                <Download className="w-3.5 h-3.5 text-[#22C55E]" /> SQLite DB Snapshot
-              </a>
+                <Download className="w-3.5 h-3.5 text-[#F4A261]" /> Download Full JSON + GridFS Backup
+              </Button>
+            </div>
+
+            <div className="pt-3 border-t border-[#383838] space-y-2">
+              <div className="text-xs font-medium text-white">Validate &amp; Restore Backup</div>
+              <input
+                type="file"
+                accept=".json,application/json"
+                onChange={e => {
+                  setBackupFile(e.target.files?.[0] || null);
+                  setDryRunResult(null);
+                  setRestoreConfirmText('');
+                }}
+                className="block w-full text-xs text-[#A3A3A3]"
+              />
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={!backupFile}
+                  loading={busyAction === 'dry-run'}
+                  onClick={handleDryRunRestore}
+                >
+                  Validate &amp; Dry-Run Restore
+                </Button>
+              </div>
+
+              {dryRunResult?.validation && (
+                <div className="p-3 rounded-lg bg-[#171717] border border-[#383838] text-xs space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-white">
+                      {dryRunResult.dryRun ? 'Dry-Run Validation Result' : 'Restore Completed'}
+                    </span>
+                    <Badge tone={dryRunResult.validation.valid ? 'success' : 'danger'}>
+                      {dryRunResult.validation.valid ? 'VALID' : 'INVALID'}
+                    </Badge>
+                  </div>
+                  <div className="text-[11px] text-[#A3A3A3]">
+                    Files in backup: {dryRunResult.validation.fileCounts?.totalFiles ?? 0} (
+                    {Math.round((dryRunResult.validation.fileCounts?.totalBytes || 0) / 1024)} KB) ·
+                    {dryRunResult.dryRun
+                      ? ` Would restore: ${dryRunResult.restoredFiles ?? 0}, Skip identical: ${dryRunResult.skippedExistingFiles ?? 0}`
+                      : ` Restored collections: ${dryRunResult.restoredCollections}, Files: ${dryRunResult.restoredFiles}`}
+                  </div>
+                  {dryRunResult.validation.errors?.length > 0 && (
+                    <ul className="list-disc list-inside text-[11px] text-[#EF4444] space-y-0.5">
+                      {dryRunResult.validation.errors.map((err: string, idx: number) => (
+                        <li key={idx}>{err}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {dryRunResult.validation.warnings?.length > 0 && (
+                    <ul className="list-disc list-inside text-[11px] text-[#F4A261] space-y-0.5">
+                      {dryRunResult.validation.warnings.map((warn: string, idx: number) => (
+                        <li key={idx}>{warn}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {dryRunResult.dryRun && dryRunResult.validation.valid && (
+                    <div className="pt-2 border-t border-[#383838] space-y-2">
+                      <div className="text-[11px] text-[#A3A3A3]">
+                        Type <code className="text-white">RESTORE_MONGODB_BACKUP</code> to replace business collections with this validated backup:
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Input
+                          value={restoreConfirmText}
+                          onChange={e => setRestoreConfirmText(e.target.value)}
+                          placeholder="RESTORE_MONGODB_BACKUP"
+                          className="flex-1 min-w-[200px]"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="danger"
+                          disabled={restoreConfirmText.trim() !== 'RESTORE_MONGODB_BACKUP'}
+                          loading={busyAction === 'restore'}
+                          onClick={handleExecuteRestore}
+                        >
+                          Execute Restore
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </Card>
@@ -409,6 +595,12 @@ export function SettingsPage() {
                 <span className="text-[#A3A3A3]">Service / DB Status</span>
                 <Badge tone={healthInfo.status === 'healthy' ? 'success' : 'danger'}>
                   {healthInfo.service} · {healthInfo.status}
+                </Badge>
+              </div>
+              <div className="flex justify-between py-1 border-b border-[#383838]">
+                <span className="text-[#A3A3A3]">GridFS File Bucket</span>
+                <Badge tone={healthInfo.gridfs?.ok ? 'success' : 'warning'}>
+                  {healthInfo.gridfs?.bucketName || 'prisha_files'} · {healthInfo.gridfs?.ok ? 'Ready' : 'Unavailable'}
                 </Badge>
               </div>
               <div className="flex justify-between py-1 border-b border-[#383838]">

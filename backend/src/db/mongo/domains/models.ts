@@ -164,6 +164,8 @@ export interface OrderAttachmentDocument extends MongoDocument {
   mime_type: string;
   size_bytes: number;
   storage_path: string;
+  gridfs_file_id?: string | null;
+  sha256?: string | null;
   note: string | null;
   uploaded_by_admin_id: string | null;
   created_at: string;
@@ -325,6 +327,7 @@ export type DeliveryStatus = 'PENDING' | 'PROCESSING' | 'DELIVERED' | 'FAILED' |
 export interface ExpenseDocument extends MongoDocument {
   expense_code: string; title: string; category: string; amount_paise: number; expense_date: string;
   payment_method: string; paid_to: string; description: string | null; receipt_path: string | null;
+  receipt_gridfs_file_id?: string | null;
   order_id: string | null; notes: string | null; is_deleted: number; is_demo: number;
   created_by_admin_id: string | null; created_at: string; updated_at: string;
 }

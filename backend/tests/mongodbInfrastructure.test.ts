@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import type { ClientSession, Collection, Db, Document, MongoClientOptions } from 'mongodb';
+import { loadProjectEnv } from '../src/config/loadEnv';
 import { MongoConnectionManager, type MongoClientFactory, type MongoDatabaseHandle, type MongoSessionHandle } from '../src/db/mongo/connection';
 import { MONGO_COLLECTIONS } from '../src/db/mongo/collections';
 import { MongoConfigurationError, resolveMongoConfig } from '../src/db/mongo/config';
-import { MongoInfrastructureError } from '../src/db/mongo/errors';
+import { ensureSrvDnsServers } from '../src/db/mongo/dnsSupport';
+import { classifyMongoConnectionError, MongoInfrastructureError } from '../src/db/mongo/errors';
 import { initializeMongoIndexes } from '../src/db/mongo/indexes';
 import { MongoRepository, type MongoEntity } from '../src/db/mongo/repository';
 
@@ -159,4 +164,97 @@ test('collection registry is unique and index initialization covers every regist
   await initializeMongoIndexes(db);
   assert.ok(initialized.length > 0);
   assert.ok(initialized.every(name => MONGO_COLLECTIONS.includes(name as typeof MONGO_COLLECTIONS[number])));
+});
+
+test('loadProjectEnv loads root and backend .env deterministically without overriding explicit non-empty env vars', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'prisha-env-test-'));
+  const backendRoot = path.join(tmpRoot, 'backend');
+  fs.mkdirSync(backendRoot, { recursive: true });
+  try {
+    fs.writeFileSync(
+      path.join(tmpRoot, '.env'),
+      '\uFEFF# comment\r\nexport MONGODB_URI="mongodb+srv://rootuser:rootpass@cluster.example.net/db"\r\nMONGODB_DB_NAME=root_db\r\nPORT=5000\r\n'
+    );
+    fs.writeFileSync(
+      path.join(backendRoot, '.env'),
+      'MONGODB_DB_NAME=\'backend_db\'\nCUSTOM_KEY=from_backend\n'
+    );
+
+    const targetEnv: NodeJS.ProcessEnv = {
+      MONGODB_URI: '', // empty inherited variable must not block .env loading
+      PORT: '6000',    // explicit non-empty deployment env must win
+    };
+    const result = loadProjectEnv({ backendRoot, targetEnv, force: true });
+    assert.equal(result.skipped, false);
+    assert.equal(result.loadedFiles.length, 2);
+    assert.equal(targetEnv.MONGODB_URI, 'mongodb+srv://rootuser:rootpass@cluster.example.net/db');
+    assert.equal(targetEnv.MONGODB_DB_NAME, 'backend_db');
+    assert.equal(targetEnv.CUSTOM_KEY, 'from_backend');
+    assert.equal(targetEnv.PORT, '6000');
+
+    // Automated test context must skip automatic process.env mutation unless forced
+    const skipped = loadProjectEnv({ backendRoot, targetEnv: process.env });
+    assert.equal(skipped.skipped, true);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('ensureSrvDnsServers detects loopback-only Windows DNS refusal and falls back cleanly without side effects on non-SRV URIs', async () => {
+  const nonSrv = await ensureSrvDnsServers('mongodb://127.0.0.1:27017/prisha_test');
+  assert.equal(nonSrv.reason, 'not_srv');
+
+  const appliedCalls: string[][] = [];
+  const osRecovered = await ensureSrvDnsServers('mongodb+srv://user:pass@cluster.example.net', {
+    platform: 'win32',
+    env: {},
+    getServers: () => ['127.0.0.1'],
+    setServers: servers => { appliedCalls.push(servers); },
+    discoverOsDnsServers: async () => ['192.168.1.1'],
+    probeSrv: async (_srv, servers) => {
+      if (!servers) throw Object.assign(new Error('querySrv ECONNREFUSED'), { code: 'ECONNREFUSED', syscall: 'querySrv' });
+      if (servers[0] === '192.168.1.1') return [{ name: 'shard-0.example.net', port: 27017 }];
+      return [];
+    },
+  });
+  assert.equal(osRecovered.adjusted, true);
+  assert.equal(osRecovered.reason, 'os_dns_fallback');
+  assert.deepEqual(appliedCalls, [['192.168.1.1']]);
+
+  const publicRecovered = await ensureSrvDnsServers('mongodb+srv://user:pass@cluster.example.net', {
+    platform: 'win32',
+    env: {},
+    getServers: () => ['127.0.0.1'],
+    setServers: servers => { appliedCalls.push(servers); },
+    discoverOsDnsServers: async () => [],
+    probeSrv: async (_srv, servers) => {
+      if (!servers) throw Object.assign(new Error('querySrv ECONNREFUSED'), { code: 'ECONNREFUSED', syscall: 'querySrv' });
+      return [{ name: 'shard-0.example.net', port: 27017 }];
+    },
+  });
+  assert.equal(publicRecovered.adjusted, true);
+  assert.equal(publicRecovered.reason, 'public_dns_fallback');
+  assert.deepEqual(publicRecovered.appliedServers, ['1.1.1.1', '8.8.8.8']);
+});
+
+test('classifyMongoConnectionError exposes sanitized categories without leaking URIs or credentials', () => {
+  const secretLeak = 'mongodb+srv://adminUser:SuperSecret123@private.cluster.mongodb.net';
+
+  const srvErr = classifyMongoConnectionError(Object.assign(new Error(`querySrv ECONNREFUSED ${secretLeak}`), { code: 'ECONNREFUSED', syscall: 'querySrv' }));
+  assert.equal(srvErr.category, 'dns_srv_refused');
+  assert.ok(!srvErr.message.includes('SuperSecret123') && !srvErr.message.includes('mongodb+srv://'));
+
+  const authErr = classifyMongoConnectionError(Object.assign(new Error(`bad auth ${secretLeak}`), { code: 8000, codeName: 'AtlasError' }));
+  assert.equal(authErr.category, 'auth_failed');
+  assert.ok(!authErr.message.includes('SuperSecret123'));
+
+  const timeoutErr = classifyMongoConnectionError(Object.assign(new Error(`Server selection timed out ${secretLeak}`), { name: 'MongoServerSelectionError' }));
+  assert.equal(timeoutErr.category, 'network_timeout');
+
+  const tlsErr = classifyMongoConnectionError(Object.assign(new Error(`ERR_TLS_CERT_ALTNAME_INVALID ${secretLeak}`), { code: 'ERR_TLS_CERT_ALTNAME_INVALID' }));
+  assert.equal(tlsErr.category, 'tls_error');
+
+  const unknownErr = classifyMongoConnectionError(new Error(`unclassified ${secretLeak}`));
+  assert.equal(unknownErr.category, 'unknown');
+  assert.equal(unknownErr.message, 'MongoDB connection failed.');
 });

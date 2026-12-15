@@ -3,7 +3,10 @@ import { createReadStream, chmodSync, readFileSync, writeFileSync } from 'node:f
 import path from 'node:path';
 import { MongoClient } from 'mongodb';
 import { z } from 'zod';
-import { resolveMongoConfig } from '../mongo/config';
+import { loadProjectEnv } from '../../config/loadEnv';
+import { MongoConfigurationError, resolveMongoConfig } from '../mongo/config';
+import { ensureSrvDnsServers } from '../mongo/dnsSupport';
+import { classifyMongoConnectionError, MongoInfrastructureError } from '../mongo/errors';
 import { SQLITE_MONGO_MIGRATION_CONFIRMATION, migrationReportMarkdown, runSqliteToMongoMigration } from './runner';
 import { openMigrationSnapshot, createSqliteMigrationSnapshot, type MigrationSnapshotManifest } from './snapshot';
 import { reconcileSqliteAndMongo, reconciliationReportMarkdown } from './reconcile';
@@ -39,14 +42,22 @@ function confirmationArgument(): string | undefined { return process.argv.find(a
 function baseReportPath(): string { return required('MIGRATION_REPORT_PATH'); }
 
 async function withMongo<T>(operation: (client: MongoClient, databaseName: string) => Promise<T>): Promise<T> {
+  loadProjectEnv();
   const config = resolveMongoConfig();
+  await ensureSrvDnsServers(config.uri);
   const client = new MongoClient(config.uri);
   try { await client.connect(); return await operation(client, config.databaseName); }
-  catch { throw new Error('Migration MongoDB operation failed. Check protected logs for the operation identifier.'); }
+  catch (error) {
+    if (error instanceof MongoConfigurationError || error instanceof MongoInfrastructureError) {
+      throw error;
+    }
+    throw classifyMongoConnectionError(error);
+  }
   finally { await client.close(); }
 }
 
 async function main(): Promise<void> {
+  loadProjectEnv();
   const command = process.argv[2];
   if (command === 'snapshot') {
     const sourceUrl = required('MIGRATION_SOURCE_DATABASE_URL');
@@ -56,6 +67,24 @@ async function main(): Promise<void> {
     const manifestPath = process.env.MIGRATION_MANIFEST_PATH?.trim() || `${output}.manifest.json`;
     writeJson(manifestPath, manifest);
     process.stdout.write(JSON.stringify({ created: true, sourceCountTables: Object.keys(manifest.sourceCounts).length, invalidatedSessionCount: manifest.invalidatedSessionCount, pendingLegacyNotificationDeliveries: manifest.unsupportedPendingNotificationCount }));
+    return;
+  }
+
+  if (command === 'validate') {
+    await withMongo(async (client, databaseName) => {
+      const report = await validateMongoDeployment(client, client.db(databaseName), {
+        applyIndexes: process.argv.includes('--apply-indexes'),
+        probeWritePermission: process.argv.includes('--probe-write'),
+        probeTransactions: process.argv.includes('--probe-transactions'),
+      });
+      const optionalBase = process.env.MIGRATION_REPORT_PATH?.trim();
+      if (optionalBase) {
+        writeJson(`${optionalBase}.json`, report);
+        writeFileSync(`${optionalBase}.md`, `# MongoDB Deployment Validation\n\n- Status: **${report.status}**\n- Server: ${report.server.version ?? 'unknown'} (${report.server.topology})\n- Transaction probe: ${report.transactionProbe}\n- Index creation permission: ${report.indexCreationPermission}\n\n${report.issues.map(issue => `- ${issue}`).join('\n')}\n`, { mode: 0o600 });
+      }
+      if (report.status !== 'PASS') process.exitCode = 2;
+      process.stdout.write(`${JSON.stringify({ command: 'validate', status: report.status, server: report.server, transactionProbe: report.transactionProbe, indexCreationPermission: report.indexCreationPermission, missingCollections: report.requiredCollections.missing, missingIndexes: report.missingIndexes.length, issues: report.issues })}\n`);
+    });
     return;
   }
 
@@ -105,20 +134,7 @@ async function main(): Promise<void> {
       if (report.status !== 'PASS') process.exitCode = 2;
       return;
     }
-    if (command === 'validate') {
-      await withMongo(async (client, databaseName) => {
-        const report = await validateMongoDeployment(client, client.db(databaseName), {
-          applyIndexes: process.argv.includes('--apply-indexes'),
-          probeWritePermission: process.argv.includes('--probe-write'),
-          probeTransactions: process.argv.includes('--probe-transactions'),
-        });
-        const base = baseReportPath(); writeJson(`${base}.json`, report); writeFileSync(`${base}.md`, `# MongoDB Deployment Validation\n\n- Status: **${report.status}**\n- Server: ${report.server.version ?? 'unknown'} (${report.server.topology})\n- Transaction probe: ${report.transactionProbe}\n- Index creation permission: ${report.indexCreationPermission}\n\n${report.issues.map(issue => `- ${issue}`).join('\n')}\n`, { mode: 0o600 });
-        if (report.status !== 'PASS') process.exitCode = 2;
-      });
-      process.stdout.write(JSON.stringify({ command: 'validate', status: process.exitCode === 2 ? 'FAILED' : 'PASS' }));
-      return;
-    }
-    throw new Error('Choose migration command: snapshot, dry-run, apply, reconcile, or files.');
+    throw new Error('Choose migration command: snapshot, dry-run, apply, reconcile, files, or validate.');
   } finally { await source.close(); }
 }
 

@@ -1,5 +1,4 @@
 import { Router } from 'express';
-import ExcelJS from 'exceljs';
 import { z } from 'zod';
 import { defaultMongoDomainStore, toApiDocument, writeMongoActivity } from '../db/mongo/domains/common';
 import { listOrders, createOrder, getOrder, updateOrder, changeOrderStatus, duplicateOrder, createOrderAttachment, deleteOrderAttachment } from '../db/mongo/domains/orders';
@@ -7,7 +6,9 @@ import { getMongoOrderFinancials } from '../db/mongo/domains/finance';
 import type { ActivityLogDocument, AdminDocument, AttendanceDocument, CustomerDocument, CustomerPaymentDocument, EquipmentDocument, EquipmentMovementDocument, ExpenseDocument, KarigarAssignmentDocument, KarigarDocument, KarigarPaymentDocument, MaterialDocument, MaterialMovementDocument, WorkTaskDocument } from '../db/mongo/domains/models';
 import { requireAdmin } from '../middleware/auth';
 import { uploadSingleFile, uploadSpreadsheetMemory } from '../middleware/upload';
+import { deleteGridFSFileSafely, uploadValidatedFileToGridFS } from '../db/mongo/domains/files';
 import { removeUploadFileIfPresent } from '../services/fileService';
+import { buildXlsxBuffer, parseSpreadsheetUpload, SPREADSHEET_LIMITS } from '../services/spreadsheetService';
 import { rupeesToPaise } from '../utils/currency';
 import { todayIST } from '../utils/dates';
 
@@ -147,14 +148,16 @@ router.get('/:id', async (req, res, next) => {
     const billedPaise = allCustomerOrders.filter(row => row.status !== 'CANCELLED').reduce((total, row) => total + row.agreed_total_paise, 0);
     const collectedPaise = allCustomerPayments.reduce((total, payment) => total + (payment.payment_kind === 'REFUND' ? -payment.amount_paise : payment.amount_paise), 0);
     const customer = result.customer ? { ...result.customer, totalBilledPaise: billedPaise, totalCollectedPaise: collectedPaise, overallOutstandingPaise: Math.max(0, billedPaise - collectedPaise) } : null;
-    res.json({ ...result, customer,
+    const attachments = (result.attachments || []).map(({ gridfs_file_id: _g, ...rest }) => rest);
+    const sanitizedExpenses = convert(expenses).map(({ receipt_gridfs_file_id: _r, ...rest }) => rest);
+    res.json({ ...result, attachments, customer,
       statusHistory: result.statusHistory.map(row => ({ ...row, admin_name: row.changed_by_admin_id ? adminById.get(row.changed_by_admin_id)?.name ?? null : null })),
       materialMovements: materialMovements.map(row => ({ ...toApiDocument(row), material_code: materialById.get(row.material_id)?.material_code ?? null, material_name: materialById.get(row.material_id)?.name ?? null, unit: materialById.get(row.material_id)?.unit ?? null })),
       equipmentMovements: equipmentMovements.map(row => ({ ...toApiDocument(row), equipment_code: equipmentById.get(row.equipment_id)?.equipment_code ?? null, equipment_name: equipmentById.get(row.equipment_id)?.name ?? null, tracking_mode: equipmentById.get(row.equipment_id)?.tracking_mode ?? null })),
       assignments: assignments.map(row => ({ ...toApiDocument(row), karigar_code: karigarById.get(row.karigar_id)?.karigar_code ?? null, karigar_name: karigarById.get(row.karigar_id)?.full_name ?? null, karigar_mobile: karigarById.get(row.karigar_id)?.mobile ?? null, work_category: karigarById.get(row.karigar_id)?.work_category ?? null })),
       tasks: tasks.map(row => ({ ...toApiDocument(row), dailyNotes: parseDailyNotes(row.daily_notes_json), karigar_name: row.karigar_id ? karigarById.get(row.karigar_id)?.full_name ?? null : null })),
       attendance: attendance.map(row => ({ ...toApiDocument(row), karigar_code: karigarById.get(row.karigar_id)?.karigar_code ?? null, karigar_name: karigarById.get(row.karigar_id)?.full_name ?? null })),
-      expenses: convert(expenses),
+      expenses: sanitizedExpenses,
       karigarPayments: karigarPayments.map(row => ({ ...toApiDocument(row), karigar_code: karigarById.get(row.karigar_id)?.karigar_code ?? null, karigar_name: karigarById.get(row.karigar_id)?.full_name ?? null })),
       customerPayments: convert(customerPayments), activityLogs: convert(activityLogs), financials });
   } catch (err) { next(err); }
@@ -176,18 +179,50 @@ router.post('/:id/duplicate', async (req, res, next) => {
 });
 
 router.post('/:id/attachments', uploadSingleFile.single('file'), async (req, res, next) => {
+  let uploadedFileId: string | null = null;
   try {
     if (!req.file) return res.status(400).json({ error: 'File is required' });
-    const result = await createOrderAttachment(String(req.params.id), { fileName: req.file.originalname, mimeType: req.file.mimetype, sizeBytes: req.file.size, storagePath: req.file.filename, note: String(req.body.note || '') || null }, req.admin!.id);
-    res.status(201).json(result);
-  } catch (err) { next(err); }
+    const stored = await uploadValidatedFileToGridFS({
+      buffer: req.file.buffer,
+      originalName: req.file.originalname,
+      mimeType: req.file.mimetype,
+      entityType: 'ORDER_ATTACHMENT',
+      entityId: String(req.params.id),
+      adminId: req.admin!.id,
+    });
+    uploadedFileId = stored.fileId;
+    const result = await createOrderAttachment(
+      String(req.params.id),
+      {
+        fileName: stored.fileName,
+        mimeType: stored.mimeType,
+        sizeBytes: stored.sizeBytes,
+        storagePath: stored.storagePath,
+        gridfsFileId: stored.fileId,
+        sha256: stored.sha256,
+        note: String(req.body.note || '') || null,
+      },
+      req.admin!.id
+    );
+    const { gridfs_file_id: _internalId, ...publicAttachment } = result.attachment;
+    res.status(201).json({ attachment: publicAttachment });
+  } catch (err) {
+    if (uploadedFileId) {
+      await deleteGridFSFileSafely({ fileId: uploadedFileId }).catch(() => {});
+    }
+    next(err);
+  }
 });
 
 router.delete('/:id/attachments/:attId', async (req, res, next) => {
   try {
     const result = await deleteOrderAttachment(req.params.id, req.params.attId, req.admin!.id);
     const storagePath = result.attachment.storage_path;
-    const cleanup = storagePath ? removeUploadFileIfPresent(storagePath) : { removed: false, missing: false, rejectedUnsafePath: false };
+    const gridfsFileId = result.attachment.gridfs_file_id;
+    const deletedFromGridFS = await deleteGridFSFileSafely({ fileId: gridfsFileId, filename: storagePath });
+    const cleanup = !deletedFromGridFS && storagePath
+      ? removeUploadFileIfPresent(storagePath)
+      : { removed: deletedFromGridFS, missing: !deletedFromGridFS, rejectedUnsafePath: false };
     res.json({ ok: true, fileRemoved: cleanup.removed, fileMissing: cleanup.missing, rejectedUnsafePath: cleanup.rejectedUnsafePath });
   } catch (err) { next(err); }
 });
@@ -196,58 +231,63 @@ router.delete('/:id/attachments/:attId', async (req, res, next) => {
 
 router.get('/import/template', async (_req, res, next) => {
   try {
-    const wb = new ExcelJS.Workbook();
-    const ws = wb.addWorksheet('Orders Import');
-    ws.columns = [
-      { header: 'Customer Name', key: 'customerName', width: 22 },
-      { header: 'Mobile', key: 'mobile', width: 16 },
-      { header: 'Order Type', key: 'orderType', width: 18 },
-      { header: 'Order Source', key: 'orderSource', width: 16 },
-      { header: 'Title', key: 'title', width: 32 },
-      { header: 'Order Date', key: 'orderDate', width: 14 },
-      { header: 'Due Date', key: 'dueDate', width: 14 },
-      { header: 'Total Amount INR', key: 'totalInr', width: 16 },
-      { header: 'Advance INR', key: 'advanceInr', width: 14 },
-      { header: 'Priority', key: 'priority', width: 12 },
-      { header: 'Live Session Name', key: 'ytSession', width: 24 },
-      { header: 'Event Venue', key: 'eventVenue', width: 24 },
-      { header: 'Notes', key: 'notes', width: 26 },
-    ];
-    ws.addRow({
-      customerName: 'Kiran Desai',
-      mobile: '9876543210',
-      orderType: 'YOUTUBE_LIVE',
-      orderSource: 'YOUTUBE_LIVE',
-      title: 'Studio Ring Light 18-inch',
-      orderDate: todayIST(),
-      dueDate: todayIST(),
-      totalInr: 4500,
-      advanceInr: 1500,
-      priority: 'HIGH',
-      ytSession: 'Friday Live Stream #14',
-      eventVenue: '',
-      notes: 'Courier dispatch after confirmation',
-    });
-    ws.addRow({
-      customerName: 'Shreeji Banquets',
-      mobile: '9825123456',
-      orderType: 'EVENT_PRODUCTION',
-      orderSource: 'WHATSAPP',
-      title: 'Corporate Annual Sound & Stage',
-      orderDate: todayIST(),
-      dueDate: todayIST(),
-      totalInr: 45000,
-      advanceInr: 15000,
-      priority: 'URGENT',
-      ytSession: '',
-      eventVenue: 'SG Highway Convention Hall',
-      notes: '4 mics + truss lighting',
-    });
+    const buffer = buildXlsxBuffer([
+      {
+        sheetName: 'Orders Import',
+        columns: [
+          { header: 'Customer Name', width: 22 },
+          { header: 'Mobile', width: 16 },
+          { header: 'Order Type', width: 18 },
+          { header: 'Order Source', width: 16 },
+          { header: 'Title', width: 32 },
+          { header: 'Order Date', width: 14 },
+          { header: 'Due Date', width: 14 },
+          { header: 'Total Amount INR', width: 16 },
+          { header: 'Advance INR', width: 14 },
+          { header: 'Priority', width: 12 },
+          { header: 'Live Session Name', width: 24 },
+          { header: 'Event Venue', width: 24 },
+          { header: 'Notes', width: 26 },
+        ],
+        rows: [
+          [
+            'Kiran Desai',
+            '9876543210',
+            'YOUTUBE_LIVE',
+            'YOUTUBE_LIVE',
+            'Studio Ring Light 18-inch',
+            todayIST(),
+            todayIST(),
+            4500,
+            1500,
+            'HIGH',
+            'Friday Live Stream #14',
+            '',
+            'Courier dispatch after confirmation',
+          ],
+          [
+            'Shreeji Banquets',
+            '9825123456',
+            'EVENT_PRODUCTION',
+            'WHATSAPP',
+            'Corporate Annual Sound & Stage',
+            todayIST(),
+            todayIST(),
+            45000,
+            15000,
+            'URGENT',
+            '',
+            'SG Highway Convention Hall',
+            '4 mics + truss lighting',
+          ],
+        ],
+      },
+    ]);
 
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', 'attachment; filename="prisha-orders-import-template.xlsx"');
-    await wb.xlsx.write(res);
-    res.end();
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(buffer);
   } catch (err) {
     next(err);
   }
@@ -256,105 +296,39 @@ router.get('/import/template', async (_req, res, next) => {
 router.post('/import/parse', uploadSpreadsheetMemory.single('file'), async (req, res, next) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'Spreadsheet (.xlsx or .csv) file is required' });
-
-    const wb = new ExcelJS.Workbook();
-    const isCsv = req.file.originalname.toLowerCase().endsWith('.csv') || req.file.mimetype === 'text/csv';
-
-    if (isCsv) {
-      const text = req.file.buffer.toString('utf8');
-      const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
-      if (lines.length === 0) return res.status(400).json({ error: 'CSV file is empty' });
-
-      const parseCsvLine = (line: string): string[] => {
-        const result: string[] = [];
-        let cur = '';
-        let inQuotes = false;
-        for (let i = 0; i < line.length; i++) {
-          const ch = line[i];
-          if (ch === '"' && line[i + 1] === '"') {
-            cur += '"';
-            i++;
-          } else if (ch === '"') {
-            inQuotes = !inQuotes;
-          } else if (ch === ',' && !inQuotes) {
-            result.push(cur.trim());
-            cur = '';
-          } else {
-            cur += ch;
-          }
-        }
-        result.push(cur.trim());
-        return result;
-      };
-
-      const headers = parseCsvLine(lines[0]);
-      const rows = lines.slice(1).map((l, idx) => {
-        const vals = parseCsvLine(l);
-        const obj: Record<string, string> = { __rowNum: String(idx + 2) };
-        headers.forEach((h, i) => {
-          obj[h] = vals[i] ?? '';
-        });
-        return obj;
-      });
-      return res.json({ headers, rows, totalRows: rows.length });
-    }
-
-    const rawBuffer = req.file.buffer.buffer;
-    if (!(rawBuffer instanceof ArrayBuffer)) return res.status(400).json({ error: 'Uploaded spreadsheet buffer is invalid' });
-    const excelBuffer = rawBuffer.slice(req.file.buffer.byteOffset, req.file.buffer.byteOffset + req.file.buffer.byteLength);
-    await wb.xlsx.load(excelBuffer);
-    const ws = wb.worksheets[0];
-    if (!ws || ws.rowCount < 1) return res.status(400).json({ error: 'Worksheet is empty' });
-
-    const headerRow = ws.getRow(1);
-    const headers: string[] = [];
-    headerRow.eachCell({ includeEmpty: false }, (cell, colNumber) => {
-      headers[colNumber - 1] = String(cell.value ?? `Column_${colNumber}`).trim();
-    });
-    const cleanHeaders = headers.filter(Boolean);
-
-    const rows: Record<string, string>[] = [];
-    for (let r = 2; r <= ws.rowCount; r++) {
-      const row = ws.getRow(r);
-      const obj: Record<string, string> = { __rowNum: String(r) };
-      let hasData = false;
-      cleanHeaders.forEach((h, idx) => {
-        const val = row.getCell(idx + 1).value;
-        let str = '';
-        if (val instanceof Date) {
-          str = val.toISOString().slice(0, 10);
-        } else if (val && typeof val === 'object' && 'text' in val) {
-          str = String(val.text);
-        } else if (val !== null && val !== undefined) {
-          str = String(val).trim();
-        }
-        if (str) hasData = true;
-        obj[h] = str;
-      });
-      if (hasData) rows.push(obj);
-    }
-
-    res.json({ headers: cleanHeaders, rows, totalRows: rows.length });
+    const parsed = await parseSpreadsheetUpload(
+      req.file.buffer,
+      req.file.originalname,
+      req.file.mimetype
+    );
+    res.json(parsed);
   } catch (err) {
     next(err);
   }
 });
 
+function isValidCalendarDate(dateStr: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
 const importCommitRowSchema = z.object({
-  rowNumber: z.number(),
-  customerName: z.string().trim().min(2, 'Customer name required'),
-  mobile: z.string().trim().min(7, 'Valid mobile required'),
+  rowNumber: z.coerce.number().int().positive(),
+  customerName: z.string().trim().min(2, 'Customer name required').max(160),
+  mobile: z.string().trim().min(7, 'Valid mobile required').max(30),
   orderType: z.string().trim().default('PRODUCT'),
   orderSource: z.string().trim().default('DIRECT'),
-  title: z.string().trim().min(2, 'Product/service title required'),
-  orderDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Order date must be YYYY-MM-DD'),
-  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Due date must be YYYY-MM-DD'),
+  title: z.string().trim().min(2, 'Product/service title required').max(200),
+  orderDate: z.string().refine(isValidCalendarDate, 'Order date must be a valid YYYY-MM-DD calendar date'),
+  dueDate: z.string().refine(isValidCalendarDate, 'Due date must be a valid YYYY-MM-DD calendar date'),
   totalAmountInr: z.union([z.number(), z.string()]),
   advanceInr: z.union([z.number(), z.string()]).optional(),
   priority: z.string().trim().optional(),
-  ytLiveSessionName: z.string().trim().optional(),
-  eventVenue: z.string().trim().optional(),
-  notes: z.string().trim().optional(),
+  ytLiveSessionName: z.string().trim().max(200).optional(),
+  eventVenue: z.string().trim().max(240).optional(),
+  notes: z.string().trim().max(1000).optional(),
 });
 
 function normalizeOrderType(raw: string): (typeof ORDER_TYPES)[number] | null {
@@ -379,7 +353,7 @@ function normalizeOrderSource(raw: string): (typeof ORDER_SOURCES)[number] {
 
 router.post('/import/validate', async (req, res, next) => {
   try {
-    const rawRows = z.array(z.record(z.string(), z.unknown())).parse(req.body.rows || []);
+    const rawRows = z.array(z.record(z.string(), z.unknown())).max(SPREADSHEET_LIMITS.maxRows).parse(req.body.rows || []);
     const results = [];
 
     for (const r of rawRows) {
@@ -434,7 +408,7 @@ router.post('/import/validate', async (req, res, next) => {
 
 router.post('/import/commit', async (req, res, next) => {
   try {
-    const rows = z.array(z.record(z.string(), z.unknown())).parse(req.body.rows || []);
+    const rows = z.array(z.record(z.string(), z.unknown())).max(SPREADSHEET_LIMITS.maxRows).parse(req.body.rows || []);
     const skipDuplicates = req.body.skipDuplicates !== false;
 
     const imported: Array<{ rowNumber: unknown; orderId: string | undefined; orderCode: string | undefined }> = [];

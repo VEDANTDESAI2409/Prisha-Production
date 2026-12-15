@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Download, Upload, CheckCircle2, AlertTriangle, XCircle } from 'lucide-react';
-import { api, apiUrl } from '../lib/api';
+import { api, downloadFile } from '../lib/api';
 import { useToast } from '../context/ToastContext';
 import { todayIST } from '../lib/format';
 import { Badge, Button, Card, PageHeader, Select } from '../components/ui/Primitives';
@@ -159,12 +159,20 @@ export function OrderImportPage() {
         <Button variant="ghost" size="sm" onClick={() => navigate('/orders')}>
           <ArrowLeft className="w-4 h-4" /> Back to Orders
         </Button>
-        <a
-          href={apiUrl('/api/orders/import/template')}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#242424] hover:bg-[#2D2D2D] border border-[#383838] text-xs font-medium text-[#F4A261]"
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={async () => {
+            try {
+              await downloadFile('/api/orders/import/template', 'prisha-orders-import-template.xlsx');
+            } catch (err: any) {
+              showToast(err.message || 'Failed to download template', 'error');
+            }
+          }}
         >
-          <Download className="w-3.5 h-3.5" /> Download Sample .XLSX Template
-        </a>
+          <Download className="w-3.5 h-3.5 text-[#F4A261]" /> Download Sample .XLSX Template
+        </Button>
       </div>
 
       <PageHeader

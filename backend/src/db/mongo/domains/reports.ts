@@ -1,7 +1,7 @@
 import type { Document, Filter } from 'mongodb';
 import { formatINR } from '../../../utils/currency';
 import type { AttendanceDocument, CalendarEventDocument, CustomerDocument, EquipmentDocument, EquipmentMovementDocument, KarigarDocument, MaterialDocument, MaterialMovementDocument, OrderDocument, WorkTaskDocument } from './models';
-import { defaultMongoDomainStore, type MongoDomainStore } from './common';
+import { defaultMongoDomainStore, MongoDomainError, type MongoDomainStore } from './common';
 import { getMongoKarigarFinancialSummary, getMongoOrderFinancials, listMongoCustomerPayments, listMongoExpenses, listMongoKarigarPayments } from './finance';
 import { getMongoMonthlyFinancialSeries } from './dashboard';
 import { ORDER_TYPES } from './orders';
@@ -128,5 +128,5 @@ export async function getMongoReport(reportType: string, options: MongoReportOpt
     const data = await listMongoKarigarPayments({ startDate: range.startDate ?? undefined, endDate: range.endDate ?? undefined }, store);
     return result(reportType, 'Karigar Payment Report', [{ key: 'payoutCode', label: 'Payout ID' }, { key: 'date', label: 'Date' }, { key: 'kind', label: 'Kind' }, moneyColumn('amount', 'Amount'), { key: 'reversed', label: 'Reversed' }], pageRows(searchRows(data.payouts.map(row => ({ payoutCode: row.payout_code, date: row.payment_date, kind: row.payment_kind, amount: formatINR(row.amount_paise), reversed: Boolean(row.is_reversed) })), range.search), range), { Payouts: data.payouts.length, 'Net Paid': formatINR(data.payouts.filter(row => row.is_reversed === 0).reduce((sum, row) => sum + row.amount_paise, 0)) });
   }
-  throw new Error(`Unsupported MongoDB report type: ${reportType}`);
+  throw new MongoDomainError(`Unsupported MongoDB report type: ${reportType}`, 400, 'validation');
 }
